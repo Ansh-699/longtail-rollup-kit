@@ -65,6 +65,7 @@ const KIT_DEPLOY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/
 /// `<default_dir>/<name>.so`.
 pub fn so_path(default_dir: impl AsRef<Path>, name: &str) -> PathBuf {
     std::env::var_os("SBF_OUT_DIR")
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| default_dir.as_ref().to_path_buf())
         .join(format!("{name}.so"))
@@ -91,6 +92,7 @@ macro_rules! program_so {
 /// devnet` fetches it.
 pub fn dlp_so(default_dir: impl AsRef<Path>) -> Option<PathBuf> {
     std::env::var_os("DLP_SO")
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .into_iter()
         .chain([
@@ -821,6 +823,12 @@ mod tests {
         assert_eq!(
             so_path("/repo/target/deploy", "counter"),
             Path::new("/elsewhere/counter.so")
+        );
+        // An empty variable is the same as none.
+        std::env::set_var("SBF_OUT_DIR", "");
+        assert_eq!(
+            so_path("/repo/target/deploy", "counter"),
+            Path::new("/repo/target/deploy/counter.so")
         );
         std::env::remove_var("SBF_OUT_DIR");
 

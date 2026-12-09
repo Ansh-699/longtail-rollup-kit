@@ -69,6 +69,30 @@ fn init_creates_the_book_once() {
 }
 
 #[test]
+fn init_with_a_validator_funds_and_delegates_the_book() {
+    let mut env = Env::new(ID, program_so!("sealed"));
+    env.load_mock_delegation_program();
+    let mut data = vec![INIT];
+    data.extend_from_slice(&[7; 32]);
+    let mut accounts = vec![ws(env.payer.pubkey()), w(book()), r(SYSTEM)];
+    // Without the delegation tail a validator cannot be used.
+    assert_err(
+        env.send_payer(env.ix(data.clone(), accounts.clone())),
+        ProgramError::NotEnoughAccountKeys,
+    );
+    accounts.extend(env.delegation_tail(&book()));
+    env.send_payer(env.ix(data, accounts))
+        .expect("Init with a validator");
+    assert!(env.is_delegated(&book()));
+    assert_eq!(env.get::<Book>(&book()).disc, *b"SEALBOOK");
+    // Rent for the account itself plus what it sponsors in the rollup.
+    let rent = env
+        .svm
+        .minimum_balance_for_rent_exemption(size_of::<Book>());
+    assert_eq!(env.lamports(&book()), rent + sealed::SPONSOR_LAMPORTS);
+}
+
+#[test]
 fn seal_asks_for_a_private_permission_with_no_members() {
     let mut env = setup();
     let permission = acl::permission_pda_from_permissioned_account(&book());

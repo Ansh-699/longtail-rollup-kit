@@ -21,7 +21,7 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | The counter builds for SBF and every instruction runs, refusals included | `cargo test -p counter --features runtime-tests`: 24 local-mode tests on the built `.so` |
 | Delegate-on-create works against the real delegation program | 3 of the 13 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
-| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 9 tests against recorders |
+| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
 | The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant |
@@ -63,7 +63,7 @@ cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entryp
 cargo test -p rollup-kit                              # 8 unit + 14 encoding
 cargo test -p rollup-kit-test                         # 7, the harness on itself
 cargo test -p counter --features runtime-tests        # 24 local + 13 rollup + 1 fixtures; needs counter.so
-cargo test -p sealed --features runtime-tests         # 9; needs sealed.so
+cargo test -p sealed --features runtime-tests         # 10; needs sealed.so
 cargo test -p feed-kit                                # 32 unit + 12 client
 
 pnpm install        # also builds dist/ (prepare)
@@ -149,7 +149,7 @@ Rules that are easy to get wrong:
 * A delegated account has at most 4 seeds of at most 32 bytes (without the bump). `encode_seeds` refuses more, because the undelegate callback could not take the account back.
 * An account that is created by CPI and written in the same instruction, or delegated, is at most 10,240 bytes.
 * The kit's errors are `0x6B00..=0x6BFF`. Keep the program's own outside that range.
-* The first 25 commits of an account are free, then each costs a fee from the payer: commit on outcomes, not on a timer.
+* Commits cost the payer a fee once MagicBlock's free allowance for the account is used up: commit on outcomes, not on a timer.
 * A reference value in a few atoms cannot move, since the cap is in bps of an integer. Pick a scale that keeps values large.
 
 ## API
