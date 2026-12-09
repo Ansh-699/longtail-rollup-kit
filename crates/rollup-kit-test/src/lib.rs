@@ -346,15 +346,21 @@ impl Env {
     /// [`START`]. Use [`program_so!`] for the path.
     pub fn new(program_id: Address, so: impl AsRef<Path>) -> Self {
         let so = so.as_ref();
-        let mut svm = LiteSVM::new();
-        svm.add_program_from_file(program_id, so)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "cannot load {}: {error:?}. Build it first: cargo build-sbf --manifest-path \
+        let bytes = std::fs::read(so).unwrap_or_else(|error| {
+            panic!(
+                "cannot read {}: {error}. Build it first: cargo build-sbf --manifest-path \
                  <program>/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
-                    so.display()
-                )
-            });
+                so.display()
+            )
+        });
+        let so_dir = so.parent().map(Path::to_path_buf).unwrap_or_default();
+        Self::from_bytes(program_id, &bytes, so_dir)
+    }
+
+    fn from_bytes(program_id: Address, program: &[u8], so_dir: PathBuf) -> Self {
+        let mut svm = LiteSVM::new();
+        svm.add_program(program_id, program)
+            .expect("load the program under test");
         let payer = Keypair::new_from_array([1; 32]);
         svm.airdrop(&payer.pubkey(), 1_000_000_000_000).unwrap();
         let mut env = Self {
@@ -363,7 +369,7 @@ impl Env {
             payer,
             now: START,
             sent: vec![],
-            so_dir: so.parent().map(Path::to_path_buf).unwrap_or_default(),
+            so_dir,
         };
         env.set_time(START);
         env
@@ -649,5 +655,207 @@ impl Env {
             ],
             data,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROGRAM: Address = Address::new_from_array([42; 32]);
+    const MINT: Address = Address::new_from_array([2; 32]);
+
+    /// The recording mock as the program under test: it accepts anything.
+    fn env() -> Env {
+        Env::from_bytes(PROGRAM, MOCK_MAGIC_SO, PathBuf::new())
+    }
+
+    #[test]
+    fn tokens_mint_into_the_canonical_account_and_move() {
+        let mut env = env();
+        let alice = env.funded(Keypair::new());
+        let bob = Keypair::new().pubkey();
+        env.create_mint(MINT, 6);
+        let from = env.mint_to(&MINT, &alice.pubkey(), 500);
+        assert_eq!(from, env.ata(&alice.pubkey(), &MINT));
+        assert_eq!(env.owner(&from), Some(TOKEN_PROGRAM));
+        assert_eq!(env.token_balance(&from), 500);
+        // A second mint tops the same account up; zero only opens one.
+        env.mint_to(&MINT, &alice.pubkey(), 250);
+        let to = env.mint_to(&MINT, &bob, 0);
+        assert_eq!((env.token_balance(&from), env.token_balance(&to)), (750, 0));
+        assert_eq!(env.token_balance(&bob), 0, "not a token account");
+
+        let transfer = token_ix::transfer(&TOKEN_PROGRAM, &from, &to, &alice.pubkey(), &[], 300);
+        env.send(transfer.unwrap(), &[&alice]).unwrap();
+        assert_eq!(
+            (env.token_balance(&from), env.token_balance(&to)),
+            (450, 300)
+        );
+        // The token program refuses an overdraft, and the harness reports it.
+        let overdraft = token_ix::transfer(&TOKEN_PROGRAM, &from, &to, &alice.pubkey(), &[], 451);
+        assert_err(
+            env.send(overdraft.unwrap(), &[&alice]),
+            ProgramError::Custom(1),
+        );
+        assert!(
+            env.sent.is_empty(),
+            "only calls to the program under test are kept"
+        );
+    }
+
+    #[test]
+    fn accounts_can_be_written_read_and_moved_between_owners() {
+        let mut env = env();
+        let address = Address::new_from_array([7; 32]);
+        assert!(!env.exists(&address));
+        assert_eq!((env.data(&address), env.owner(&address)), (vec![], None));
+        env.install(address, vec![1, 2, 3], PROGRAM);
+        assert!(env.exists(&address) && env.lamports(&address) > 0);
+        assert_eq!(
+            (env.data(&address), env.owner(&address)),
+            (vec![1, 2, 3], Some(PROGRAM))
+        );
+        env.set_data(address, vec![9; 3]);
+        env.set_owner(address, DELEGATION_PROGRAM);
+        assert_eq!(env.data(&address), [9; 3]);
+        assert!(env.is_delegated(&address));
+        env.enter_rollup(&[address]);
+        assert_eq!(env.owner(&address), Some(PROGRAM));
+        env.leave_rollup(&[address]);
+        assert!(env.is_delegated(&address));
+        assert_eq!(
+            env.pda(&[b"x"]),
+            Address::find_program_address(&[b"x"], &PROGRAM).0
+        );
+    }
+
+    #[test]
+    fn the_clock_is_what_the_test_sets() {
+        let mut env = env();
+        assert_eq!(env.now, START);
+        assert_eq!(env.svm.get_sysvar::<Clock>().unix_timestamp, START);
+        env.set_time(START + 90);
+        assert_eq!(
+            (env.now, env.svm.get_sysvar::<Clock>().unix_timestamp),
+            (START + 90, START + 90)
+        );
+    }
+
+    #[test]
+    fn calls_are_recorded_with_their_accounts() {
+        let mut env = env();
+        let other = Address::new_from_array([43; 32]);
+        env.load_recorder(other);
+        let payer = env.payer.pubkey();
+        let first = env.ix(vec![1, 2, 3], vec![ws(payer), r(SYSTEM)]);
+        let second = Instruction {
+            program_id: other,
+            accounts: vec![w(payer)],
+            data: vec![],
+        };
+        let meta = env
+            .send_all(&[first.clone(), second], &[&env.payer.insecure_clone()])
+            .unwrap();
+        let calls = recorded_calls(&meta, &PROGRAM);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].data, [1, 2, 3]);
+        assert_eq!(
+            calls[0].accounts[0],
+            CallAccount {
+                address: payer,
+                owner: SYSTEM,
+                is_signer: true,
+                is_writable: true
+            }
+        );
+        let system = &calls[0].accounts[1];
+        assert_eq!(
+            (system.address, system.is_signer, system.is_writable),
+            (SYSTEM, false, false)
+        );
+        assert_eq!(calls[0].accounts.len(), 2);
+        // Each program's calls are read on their own.
+        let calls = recorded_calls(&meta, &other);
+        assert_eq!(
+            (calls.len(), calls[0].data.len(), calls[0].accounts.len()),
+            (1, 0, 1)
+        );
+        assert!(magic_calls(&meta).is_empty());
+        assert_eq!(env.sent, [first]);
+    }
+
+    #[test]
+    fn a_refusal_is_matched_exactly() {
+        let ok: Result<TransactionMetadata, String> =
+            Err("InstructionError(0, Custom(27396)) | Program log: Custom(1)".into());
+        assert_err(ok.clone(), ProgramError::Custom(27396));
+        assert_eq!(code(ProgramError::Custom(7)), "Custom(7)");
+        assert_eq!(
+            code(ProgramError::MissingRequiredSignature),
+            "MissingRequiredSignature"
+        );
+        // The logs do not count, nor does a code that merely starts the same.
+        for wrong in [
+            ProgramError::Custom(1),
+            ProgramError::Custom(2739),
+            ProgramError::InvalidArgument,
+        ] {
+            let result = ok.clone();
+            assert!(std::panic::catch_unwind(move || assert_err(result, wrong)).is_err());
+        }
+        let builtin: Result<TransactionMetadata, String> =
+            Err("InstructionError(0, MissingRequiredSignature) | logs".into());
+        assert_err(builtin, ProgramError::MissingRequiredSignature);
+    }
+
+    #[test]
+    fn paths_come_from_the_environment_or_the_default() {
+        // No other test in this crate reads these variables.
+        std::env::remove_var("SBF_OUT_DIR");
+        assert_eq!(
+            so_path("/repo/target/deploy", "counter"),
+            Path::new("/repo/target/deploy/counter.so")
+        );
+        std::env::set_var("SBF_OUT_DIR", "/elsewhere");
+        assert_eq!(
+            so_path("/repo/target/deploy", "counter"),
+            Path::new("/elsewhere/counter.so")
+        );
+        std::env::remove_var("SBF_OUT_DIR");
+
+        std::env::set_var("DLP_SO", env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            dlp_so("/nowhere"),
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        );
+        std::env::set_var("DLP_SO", "/nowhere/dlp.so");
+        let fallback = Path::new(KIT_DEPLOY_DIR).join("dlp.so");
+        assert_eq!(dlp_so("/nowhere"), fallback.exists().then_some(fallback));
+        std::env::remove_var("DLP_SO");
+    }
+
+    #[test]
+    fn tails_are_in_the_order_the_kit_parses() {
+        let account = Address::new_from_array([5; 32]);
+        let tail = delegation_tail(&PROGRAM, &account);
+        assert_eq!(tail.len(), 5);
+        assert_eq!(
+            tail[0],
+            w(Address::find_program_address(&[b"buffer", account.as_ref()], &PROGRAM).0)
+        );
+        assert_eq!(
+            (tail[3].clone(), tail[4].clone()),
+            (r(DELEGATION_PROGRAM), r(PROGRAM))
+        );
+        let commit = commit_tail(&[7; 32]);
+        assert_eq!(
+            commit,
+            [
+                w(MAGIC_CONTEXT),
+                w(magicblock::fee_vault_address(&[7; 32])),
+                r(MAGIC_PROGRAM)
+            ]
+        );
     }
 }
