@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rollup-kit",
+]
+
+# Same release profile as Equinox, so SBF artifacts of shared dependencies
+# are reused from the shared target directory.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+overflow-checks = true
+
+# No debug info: the target directory is shared and the disk is small.
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
