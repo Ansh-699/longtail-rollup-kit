@@ -12,6 +12,7 @@ export class View {
   u8 = (o: number) => this.v.getUint8(o);
   u16 = (o: number) => this.v.getUint16(o, true);
   u32 = (o: number) => this.v.getUint32(o, true);
+  i32 = (o: number) => this.v.getInt32(o, true);
   u64 = (o: number) => this.v.getBigUint64(o, true);
   i64 = (o: number) => this.v.getBigInt64(o, true);
   key = (o: number): Address => getAddressDecoder().decode(this.bytes.subarray(o, o + 32));

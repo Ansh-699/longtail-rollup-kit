@@ -87,10 +87,19 @@ async function failureOf(rpc: KitRpc, signature: string, err: unknown, explain: 
  * transaction and never forward it, and resending the same bytes is safe.
  */
 export async function execute(rpc: KitRpc, wallet: SigningWallet, instructions: readonly Instruction[], options: ExecuteOptions = {}): Promise<Executed> {
-  const { chain = "solana:devnet", pollMs = 100, resendEvery = 20, timeoutMs = 30_000 } = options;
   if (!wallet.address) throw new TxFailure("The wallet is not ready to sign yet.");
   const unsigned = await buildTransaction(rpc, wallet.address, instructions);
-  const signed = await wallet.signTransaction(unsigned, chain);
+  const signed = await wallet.signTransaction(unsigned, options.chain ?? "solana:devnet");
+  return sendSigned(rpc, signed, options);
+}
+
+/**
+ * The second half of `execute`, for a transaction that is already fully
+ * signed (a relay that just added its signature, a script): sends it and
+ * polls until it is confirmed, resending the same bytes meanwhile.
+ */
+export async function sendSigned(rpc: KitRpc, signed: Uint8Array, options: Omit<ExecuteOptions, "chain"> = {}): Promise<Executed> {
+  const { pollMs = 100, resendEvery = 20, timeoutMs = 30_000 } = options;
   const started = performance.now();
   const wire = toBase64(signed) as never;
   const signature = await rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send();

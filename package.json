@@ -29,7 +29,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepare": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "tsc -p tsconfig.build.json && vitest run",
     "check:secrets": "bash scripts/secret-scan.sh",
     "build:counter": "cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
     "generate:fixtures": "pnpm run build:counter && GENERATE_FIXTURES=1 cargo test -p counter --features runtime-tests --test abi_fixtures",

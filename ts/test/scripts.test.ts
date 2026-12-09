@@ -1,7 +1,8 @@
-import { AccountRole, address, generateKeyPairSigner } from "@solana/kit";
+import { AccountRole, address, generateKeyPairSigner, getCompiledTransactionMessageDecoder, getPublicKeyFromAddress, getTransactionDecoder, signatureBytes, verifySignature, type Address } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 
-import { attach, banner, options, send } from "../../scripts/lib.mjs";
+import { attach, banner, createMint, createTokenAccount, mintTo, options, send } from "../../scripts/lib.mjs";
+import { ATA_PROGRAM_ID, ataPda, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/index.js";
 
 const PROGRAM = address("8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX");
 
@@ -50,5 +51,78 @@ describe("script helpers", () => {
     expect(accounts[0].signer).toBe(signer);
     expect(accounts[1].signer).toBeUndefined();
     expect(accounts[2].signer).toBeUndefined();
+  });
+
+  /** An RPC that confirms whatever it is sent and keeps the wire bytes. */
+  function recordingRpc() {
+    const sent: Uint8Array[] = [];
+    const asked: bigint[] = [];
+    const rpc = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
+      getMinimumBalanceForRentExemption: (size: bigint) => ({ send: async () => (asked.push(size), 2_000_000n) }),
+      sendTransaction: (wire: string) => ({ send: async () => (sent.push(new Uint8Array(Buffer.from(wire, "base64"))), "signature") }),
+      getSignatureStatuses: () => ({ send: async () => ({ value: [{ err: null, confirmationStatus: "confirmed" }] }) }),
+      getTransaction: () => ({ send: async () => ({ meta: { fee: 10_000n, logMessages: [] } }) }),
+    };
+    return { rpc: rpc as never, sent, asked };
+  }
+
+  /** The programs a wire transaction calls, its signers, and whether each signature verifies. */
+  async function opened(wire: Uint8Array) {
+    const transaction = getTransactionDecoder().decode(wire);
+    const message = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+    const signers = message.staticAccounts.slice(0, message.header.numSignerAccounts);
+    const valid = await Promise.all(
+      signers.map(async (signer) => {
+        const signature = transaction.signatures[signer];
+        const key = await getPublicKeyFromAddress(signer);
+        return !!signature && verifySignature(key, signatureBytes(signature), transaction.messageBytes);
+      }),
+    );
+    return { signers, valid, programs: message.instructions.map((ix) => message.staticAccounts[ix.programAddressIndex]), data: message.instructions.map((ix) => Array.from(ix.data ?? [])) };
+  }
+  it("creates a mint and mints into a wallet's token account", async () => {
+    const [payer, holder] = [await generateKeyPairSigner(), (await generateKeyPairSigner()).address];
+    const { rpc, sent, asked } = recordingRpc();
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const o = { send: true };
+
+    const mint: Address = await createMint(o, rpc, payer, 6, log);
+    expect(asked).toEqual([82n]);
+    let tx = await opened(sent[0]);
+    // The payer and the new mint both sign, and both signatures verify.
+    expect(tx.signers).toEqual([payer.address, mint]);
+    expect(tx.valid).toEqual([true, true]);
+    expect(tx.programs).toEqual([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID]);
+    // CreateAccount with the rent the cluster named; InitializeMint2 with 6 decimals.
+    expect(tx.data[0].slice(0, 12)).toEqual([0, 0, 0, 0, 0x80, 0x84, 0x1e, 0, 0, 0, 0, 0]);
+    expect(tx.data[1].slice(0, 2)).toEqual([20, 6]);
+
+    const account = await mintTo(o, rpc, payer, mint, holder, 2_500_000n, log);
+    expect(account).toBe(await ataPda(holder, mint));
+    tx = await opened(sent[1]);
+    expect(tx.signers).toEqual([payer.address]);
+    expect(tx.valid).toEqual([true]);
+    expect(tx.programs).toEqual([ATA_PROGRAM_ID, TOKEN_PROGRAM_ID]);
+    expect(tx.data).toEqual([[1], [7, 0xa0, 0x25, 0x26, 0, 0, 0, 0, 0]]);
+
+    expect(await createTokenAccount(o, rpc, payer, holder, mint, log)).toBe(account);
+    tx = await opened(sent[2]);
+    expect([tx.programs, tx.data]).toEqual([[ATA_PROGRAM_ID], [[1]]]);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(`create mint ${mint} (6 decimals)`);
+  });
+
+  it("in a dry run the token helpers print and send nothing", async () => {
+    const payer = await generateKeyPairSigner();
+    const rpc = new Proxy({}, { get: () => { throw new Error("a dry run must not call the RPC"); } }) as never;
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const mint = await createMint({ send: false }, rpc, payer, 9, log);
+    const account = await mintTo({ send: false }, rpc, payer, mint, payer.address, 1, log);
+    expect(account).toBe(await ataPda(payer.address, mint));
+    expect(lines.filter((line) => line.startsWith("[dry-run]"))).toHaveLength(2);
+    expect(lines.filter((line) => line.includes(`program ${TOKEN_PROGRAM_ID}`))).toHaveLength(2);
   });
 });

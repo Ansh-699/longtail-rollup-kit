@@ -34,6 +34,9 @@ impl<'a> Reader<'a> {
     pub fn u32(&mut self) -> Result<u32, ProgramError> {
         Ok(u32::from_le_bytes(self.array()?))
     }
+    pub fn i32(&mut self) -> Result<i32, ProgramError> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
     pub fn u64(&mut self) -> Result<u64, ProgramError> {
         Ok(u64::from_le_bytes(self.array()?))
     }
@@ -72,6 +75,9 @@ mod tests {
         assert!(r.end().is_ok());
         let short: ProgramError = Error::InvalidInstruction.into();
         assert_eq!(r.u8().unwrap_err(), short);
+        let mut r = Reader(&[0xfe, 0xff, 0xff, 0xff, 0, 0, 0, 0x80, 1]);
+        assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (-2, i32::MIN));
+        assert_eq!(r.i32().unwrap_err(), short);
         // A failed read consumes nothing.
         let mut r = Reader(&data[..5]);
         assert!(r.u64().is_err() && r.key().is_err());

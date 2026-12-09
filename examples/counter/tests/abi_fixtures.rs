@@ -15,6 +15,7 @@ mod common;
 use common::*;
 use core::mem::offset_of;
 use rollup_kit::magicblock::{fee_vault_address, ACTION_ESCROW_INDEX, ESCROW_TAG};
+use rollup_kit_test::spl_token_interface::instruction as token_ix;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -63,6 +64,144 @@ const ERRORS: [KitError; 10] = [
     KitError::MoveTooLarge,
 ];
 
+/// Instructions of other programs that the client encodes, and the inputs
+/// they were built from.
+struct Other {
+    inputs: String,
+    instructions: Vec<(&'static str, Instruction)>,
+}
+
+/// Creates two mints, an associated token account and a balance through
+/// the real System, SPL Token, associated token and compute budget
+/// programs. Every instruction returned here was executed.
+fn other_programs(world: &mut World, owner: &Address) -> Other {
+    const DECIMALS: u8 = 9;
+    const AMOUNT: u64 = 1_500_000_000;
+    const UNITS: u32 = 300_000;
+    const PRICE: u64 = 1_000;
+    let compute_budget: Address = "ComputeBudget111111111111111111111111111111"
+        .parse()
+        .unwrap();
+    let admin = world.env.payer.insecure_clone();
+    let payer = admin.pubkey();
+    let rent = world.env.svm.minimum_balance_for_rent_exemption(82);
+    // SystemInstruction::CreateAccount { lamports, space, owner }.
+    let create_account = |mint: &Address| {
+        let mut data = 0u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&rent.to_le_bytes());
+        data.extend_from_slice(&82u64.to_le_bytes());
+        data.extend_from_slice(TOKEN_PROGRAM.as_ref());
+        Instruction {
+            program_id: SYSTEM,
+            accounts: vec![ws(payer), ws(*mint)],
+            data,
+        }
+    };
+
+    let mint_key = Keypair::new_from_array([31; 32]);
+    let mint = mint_key.pubkey();
+    let create_mint = create_account(&mint);
+    let init_mint =
+        token_ix::initialize_mint2(&TOKEN_PROGRAM, &mint, &payer, None, DECIMALS).unwrap();
+    world
+        .env
+        .send_all(
+            &[create_mint.clone(), init_mint.clone()],
+            &[&admin, &mint_key],
+        )
+        .expect("create a mint");
+
+    // A second mint whose accounts `freezer` can freeze.
+    let frozen_key = Keypair::new_from_array([32; 32]);
+    let frozen = frozen_key.pubkey();
+    let freezer = Address::new_from_array([33; 32]);
+    let init_frozen =
+        token_ix::initialize_mint2(&TOKEN_PROGRAM, &frozen, &payer, Some(&freezer), DECIMALS)
+            .unwrap();
+    world
+        .env
+        .send_all(
+            &[create_account(&frozen), init_frozen.clone()],
+            &[&admin, &frozen_key],
+        )
+        .expect("create a mint with a freeze authority");
+
+    // AssociatedTokenAccountInstruction::CreateIdempotent.
+    let ata = world.env.ata(owner, &mint);
+    let create_ata = Instruction {
+        program_id: ATA_PROGRAM,
+        accounts: vec![
+            ws(payer),
+            w(ata),
+            r(*owner),
+            r(mint),
+            r(SYSTEM),
+            r(TOKEN_PROGRAM),
+        ],
+        data: vec![1],
+    };
+    let mint_to = token_ix::mint_to(&TOKEN_PROGRAM, &mint, &ata, &payer, &[], AMOUNT).unwrap();
+    let budget = |tag: u8, value: &[u8]| Instruction {
+        program_id: compute_budget,
+        accounts: vec![],
+        data: [&[tag][..], value].concat(),
+    };
+    let limit = budget(2, &UNITS.to_le_bytes());
+    let price = budget(3, &PRICE.to_le_bytes());
+    let before = world.env.lamports(&payer);
+    world
+        .env
+        .send_all(
+            &[
+                limit.clone(),
+                price.clone(),
+                create_ata.clone(),
+                mint_to.clone(),
+            ],
+            &[&admin],
+        )
+        .expect("open a token account and mint into it");
+    assert_eq!(world.env.token_balance(&ata), AMOUNT);
+    // The price was charged on the limit: 300,000 units at 1,000
+    // micro-lamports each is 300 lamports on top of the signature fee and
+    // the token account's rent.
+    let token_account_rent = world.env.svm.minimum_balance_for_rent_exemption(165);
+    assert_eq!(
+        before - world.env.lamports(&payer),
+        5_000 + 300 + token_account_rent
+    );
+    // Creating the account again does nothing, and a limit too low for the
+    // work fails the transaction: both instructions mean what they say.
+    world
+        .env
+        .send_all(&[create_ata.clone()], &[&admin])
+        .expect("idempotent");
+    let starved = world
+        .env
+        .send_all(
+            &[budget(2, &200u32.to_le_bytes()), mint_to.clone()],
+            &[&admin],
+        )
+        .expect_err("200 compute units cannot mint");
+    assert!(starved.contains("exceeded"), "{starved}");
+    assert_eq!(world.env.token_balance(&ata), AMOUNT);
+
+    Other {
+        inputs: format!(
+            "{{\"payer\": \"{payer}\", \"mint\": \"{mint}\", \"frozenMint\": \"{frozen}\", \"freezeAuthority\": \"{freezer}\", \"owner\": \"{owner}\", \"ata\": \"{ata}\", \"decimals\": {DECIMALS}, \"mintRent\": \"{rent}\", \"amount\": \"{AMOUNT}\", \"computeUnits\": {UNITS}, \"computePrice\": \"{PRICE}\"}}"
+        ),
+        instructions: vec![
+            ("createMintAccount", create_mint),
+            ("initializeMint", init_mint),
+            ("initializeMintWithFreeze", init_frozen),
+            ("createAta", create_ata),
+            ("mintTo", mint_to),
+            ("computeUnitLimit", limit),
+            ("computeUnitPrice", price),
+        ],
+    }
+}
+
 fn build() -> String {
     let mut world = World::new();
     world.env.load_mock_delegation_program();
@@ -91,6 +230,8 @@ fn build() -> String {
 
     world.close_session(&alice, &key).unwrap();
     let close_session = world.env.sent.last().unwrap().clone();
+
+    let other = other_programs(&mut world, &a);
 
     let mint = Address::new_from_array([2; 32]);
     let validator = Address::new_from_array(VALIDATOR);
@@ -135,12 +276,18 @@ fn build() -> String {
         .iter()
         .map(|e| format!("    \"{}\": {}", error_name(*e), *e as u32))
         .collect();
-    let instructions = [
+    let mut instructions = vec![
         instruction_json("open", &open),
         instruction_json("openSession", &open_session),
         instruction_json("settle", &settle),
         instruction_json("closeSession", &close_session),
     ];
+    instructions.extend(
+        other
+            .instructions
+            .iter()
+            .map(|(name, ix)| instruction_json(name, ix)),
+    );
 
     format!(
         concat!(
@@ -152,6 +299,7 @@ fn build() -> String {
             "    \"Slot\": {{\"size\": {slot_size}, \"fields\": {{\"value\": {v}, \"confidence\": {c}, \"publish_time\": {p}, \"sequence\": {q}}}}}\n",
             "  }},\n",
             "  \"inputs\": {{\"owner\": \"{owner}\", \"sessionKey\": \"{key}\", \"validator\": \"{validator}\", \"mint\": \"{mint}\", \"expiresAt\": \"{expires}\", \"actions\": {actions}, \"openSessionOpcode\": {open_op}, \"closeSessionOpcode\": {close_op}, \"openOpcode\": {open_opcode}, \"settleOpcode\": {settle_opcode}}},\n",
+            "  \"spl\": {spl},\n",
             "  \"pdas\": {{\n{pdas}\n  }},\n",
             "  \"samples\": {{\n",
             "    \"session\": {{\"hex\": \"{session_hex}\", \"values\": {{\"owner\": \"{owner}\", \"key\": \"{key}\", \"expiresAt\": \"{expires}\", \"actions\": {actions}}}}},\n",
@@ -182,6 +330,7 @@ fn build() -> String {
         close_op = CLOSE_SESSION,
         open_opcode = OPEN,
         settle_opcode = SETTLE,
+        spl = other.inputs,
         pdas = pdas.join(",\n"),
         session_hex = hex(&session_bytes),
         board_hex = hex(&board_bytes),

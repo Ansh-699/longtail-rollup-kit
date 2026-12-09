@@ -102,6 +102,29 @@ describe("rollup-kit-web against the Rust fixtures", () => {
     expect(plain(open)).toEqual(recorded("open"));
   });
 
+  it("builds the token instructions the real programs executed", async () => {
+    const spl = fixture.spl;
+    const [payer, mint, frozenMint, splOwner] = [spl.payer, spl.mint, spl.frozenMint, spl.owner].map(address);
+    expect(kit.MINT_SIZE).toBe(82);
+    const [create, init] = kit.createMintInstructions({ payer, mint, decimals: spl.decimals, authority: payer, lamports: spl.mintRent });
+    expect(plain(create)).toEqual(recorded("createMintAccount"));
+    expect(plain(init)).toEqual(recorded("initializeMint"));
+    const [, frozen] = kit.createMintInstructions({ payer, mint: frozenMint, decimals: spl.decimals, authority: payer, lamports: spl.mintRent, freezeAuthority: address(spl.freezeAuthority) });
+    expect(plain(frozen)).toEqual(recorded("initializeMintWithFreeze"));
+    expect(frozen.data).not.toEqual(init.data);
+
+    expect(await kit.ataPda(splOwner, mint)).toBe(spl.ata);
+    expect(plain(await kit.createAtaInstruction(payer, splOwner, mint))).toEqual(recorded("createAta"));
+    expect(plain(await kit.mintToInstruction(mint, splOwner, payer, spl.amount))).toEqual(recorded("mintTo"));
+  });
+
+  it("builds the compute budget instructions the runtime honoured", () => {
+    expect(plain(kit.computeUnitLimit(fixture.spl.computeUnits))).toEqual(recorded("computeUnitLimit"));
+    expect(plain(kit.computeUnitPrice(fixture.spl.computePrice))).toEqual(recorded("computeUnitPrice"));
+    expect(kit.computeUnitLimit(1).programAddress).toBe("ComputeBudget111111111111111111111111111111");
+    expect(() => kit.computeUnitLimit(2 ** 32)).toThrow(RangeError);
+  });
+
   it("appends the commit tail a committing instruction needs, and nothing in local mode", async () => {
     const { r, rs, w } = kit;
     const head = [rs(owner), r(pdas.config), w(pdas.counter), w(pdas.sponsor), r(pdas.tally)];

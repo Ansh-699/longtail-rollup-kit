@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildTransaction, execute, KIT_ERRORS, programError, TxFailure } from "../src/index.js";
+import { buildTransaction, execute, KIT_ERRORS, programError, sendSigned, TxFailure } from "../src/index.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -74,6 +74,24 @@ describe("execute", () => {
     const failure = await done;
     expect(failure).toBeInstanceOf(TxFailure);
     expect(failure.message).toBe("The transaction was not confirmed within 2 seconds.");
+  });
+
+  it("sends bytes that are already signed, with the same resend and failure handling", async () => {
+    vi.useFakeTimers();
+    const bytes = Uint8Array.of(1, 2, 3);
+    const { rpc, sent } = fakeRpc((poll) => (poll > 30 ? { err: null, confirmationStatus: "confirmed" } : null));
+    const done = sendSigned(rpc, bytes);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(done).resolves.toMatchObject({ signature: "signature" });
+    expect(sent).toEqual([btoa(String.fromCharCode(1, 2, 3)), btoa(String.fromCharCode(1, 2, 3))]);
+
+    const explain = (failure: unknown) => programError(failure, KIT_ERRORS)?.message ?? null;
+    const failing = fakeRpc(() => ({ err: { InstructionError: [0, { Custom: 0x6b04 }] } }));
+    await expect(sendSigned(failing.rpc, bytes, { explain })).rejects.toThrow("This key may not do that.");
+    const never = fakeRpc(() => null);
+    const late = sendSigned(never.rpc, bytes, { timeoutMs: 1_000 }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await late).message).toBe("The transaction was not confirmed within 1 seconds.");
   });
 
   it("does not ask a wallet that is not ready", async () => {

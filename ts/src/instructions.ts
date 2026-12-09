@@ -22,6 +22,9 @@ export const MAGIC_VAULT_ID = address("MagicVau1t9999999999999999999999999999999
 export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 export const TOKEN_PROGRAM_ID = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const ATA_PROGRAM_ID = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+export const COMPUTE_BUDGET_PROGRAM_ID = address("ComputeBudget111111111111111111111111111111");
+/** MagicBlock's ephemeral SPL program, which also moves lamports to a delegated account. */
+export const EPHEMERAL_SPL_PROGRAM_ID = address("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
 /** All zeros: the validator of a program in local mode. */
 export const ZERO_ADDRESS: Address = SYSTEM_PROGRAM_ID;
 
@@ -50,6 +53,10 @@ export class Data {
   u8 = (n: number) => this.uint(n, 1);
   u16 = (n: number) => this.uint(n, 2);
   u32 = (n: number) => this.uint(n, 4);
+  i32(n: number) {
+    if (!Number.isInteger(n) || n < -(2 ** 31) || n >= 2 ** 31) throw new RangeError(`out of i32 range: ${n}`);
+    return this.uint(n < 0 ? n + 2 ** 32 : n, 4);
+  }
   private int(n: Int, signed: boolean) {
     let v = BigInt(n);
     if (signed ? v < -(1n << 63n) || v >= 1n << 63n : v < 0n || v >= 1n << 64n) throw new RangeError(`out of ${signed ? "i" : "u"}64 range: ${n}`);
@@ -117,4 +124,46 @@ export async function delegationTail(account: Address, program: Address): Promis
 export async function commitTail(validator?: Address | null): Promise<AccountMeta[]> {
   if (!validator || validator === ZERO_ADDRESS) return [];
   return [w(MAGIC_CONTEXT_ID), w(await feeVaultPda(validator)), r(MAGIC_PROGRAM_ID)];
+}
+
+/** `SetComputeUnitLimit`: the most compute units the transaction may use (200,000 an instruction unless set). */
+export const computeUnitLimit = (units: number): Instruction => instruction(COMPUTE_BUDGET_PROGRAM_ID, new Data(2).u32(units), []);
+
+/** `SetComputeUnitPrice`: the priority fee, in micro-lamports per compute unit. */
+export const computeUnitPrice = (microLamports: Int): Instruction => instruction(COMPUTE_BUDGET_PROGRAM_ID, new Data(3).u64(microLamports), []);
+
+/** A System program transfer of `lamports` from `from`, which signs. */
+export const transferInstruction = (from: Address, to: Address, lamports: Int): Instruction => instruction(SYSTEM_PROGRAM_ID, new Data().u32(2).u64(lamports), [ws(from), w(to)]);
+
+/**
+ * The shared pool the ephemeral SPL program pays the rent of its one-shot
+ * transfer accounts from. A fresh local validator starts with it empty, so
+ * a local script funds it (`transferInstruction`) before its first `topUp`.
+ */
+export const topUpRentPoolPda = () => pda(EPHEMERAL_SPL_PROGRAM_ID, ["rent"]);
+
+/**
+ * Lamports from `payer` on Solana to the delegated account `destination` in
+ * the rollup: MagicBlock's delegated lamports transfer, the same instruction
+ * as feed-kit's `delegated_lamports_transfer`. A program's delegated fee
+ * payer needs one before its first commit, and again when it runs low.
+ * Sent on Solana, signed by `payer`. `salt` makes each transfer's one-shot
+ * account unique; leave it out for a random one.
+ */
+export async function topUp(payer: Address, destination: Address, amount: Int, salt: ReadonlyUint8Array = crypto.getRandomValues(new Uint8Array(32))): Promise<Instruction> {
+  if (salt.length !== 32) throw new RangeError(`the salt is 32 bytes, not ${salt.length}`);
+  const transfer = await pda(EPHEMERAL_SPL_PROGRAM_ID, ["lamports", addressBytes(payer), addressBytes(destination), salt]);
+  return instruction(EPHEMERAL_SPL_PROGRAM_ID, new Data(20).u64(amount).raw(salt), [
+    ws(payer),
+    w(await topUpRentPoolPda()),
+    w(transfer),
+    r(EPHEMERAL_SPL_PROGRAM_ID),
+    w(await pda(EPHEMERAL_SPL_PROGRAM_ID, ["buffer", addressBytes(transfer)])),
+    w(await pda(DELEGATION_PROGRAM_ID, ["delegation", addressBytes(transfer)])),
+    w(await pda(DELEGATION_PROGRAM_ID, ["delegation-metadata", addressBytes(transfer)])),
+    r(DELEGATION_PROGRAM_ID),
+    r(SYSTEM_PROGRAM_ID),
+    w(destination),
+    r(await pda(DELEGATION_PROGRAM_ID, ["delegation", addressBytes(destination)])),
+  ]);
 }

@@ -1,4 +1,4 @@
-import { address, generateKeyPairSigner, getTransactionDecoder, signatureBytes, verifySignature } from "@solana/kit";
+import { AccountRole, address, generateKeyPairSigner, getTransactionDecoder, signatureBytes, verifySignature } from "@solana/kit";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -30,6 +30,18 @@ describe("signer adapters", () => {
     const signature = signed.signatures[signer.address];
     expect(signature).toBeTruthy();
     expect(await verifySignature(signer.keyPair.publicKey, signatureBytes(signature!), signed.messageBytes)).toBe(true);
+  });
+
+  it("a key pair signs its own part of a transaction someone else pays for", async () => {
+    const [payer, signer] = [await generateKeyPairSigner(), await generateKeyPairSigner()];
+    const act = { programAddress: PROGRAM, accounts: [{ address: signer.address, role: AccountRole.READONLY_SIGNER }] };
+    const unsigned = await buildTransaction(rpc, payer.address, [act]);
+    const partly = getTransactionDecoder().decode(await keyPairSigner(signer).signTransaction(unsigned));
+    expect(partly.signatures[payer.address]).toBeNull();
+    expect(await verifySignature(signer.keyPair.publicKey, signatureBytes(partly.signatures[signer.address]!), partly.messageBytes)).toBe(true);
+    // A key that has no part in the transaction cannot sign it.
+    const outsider = await generateKeyPairSigner();
+    await expect(keyPairSigner(outsider).signTransaction(unsigned)).rejects.toThrow();
   });
 
   it("Privy: signs with the given wallet and chain, and has no address without one", async () => {

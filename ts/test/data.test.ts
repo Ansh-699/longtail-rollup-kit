@@ -17,6 +17,17 @@ describe("Data and View", () => {
     expect(Array.from(bytes.subarray(2, 4))).toEqual([0x34, 0x12]);
   });
 
+  it("writes and reads signed 32-bit fields", () => {
+    const bytes = new Data().i32(-125).i32(2 ** 31 - 1).i32(-(2 ** 31)).i32(0).done();
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x83, 0xff, 0xff, 0xff]);
+    const v = new View(bytes);
+    expect([v.i32(0), v.i32(4), v.i32(8), v.i32(12)]).toEqual([-125, 2 ** 31 - 1, -(2 ** 31), 0]);
+    expect(v.u32(0)).toBe(2 ** 32 - 125);
+    expect(() => new Data().i32(2 ** 31)).toThrow(RangeError);
+    expect(() => new Data().i32(-(2 ** 31) - 1)).toThrow(RangeError);
+    expect(() => new Data().i32(0.5)).toThrow(RangeError);
+  });
+
   it("has no opcode byte unless given one", () => {
     expect(Array.from(new Data().u8(1).done())).toEqual([1]);
     expect(Array.from(new Data(0).done())).toEqual([0]);

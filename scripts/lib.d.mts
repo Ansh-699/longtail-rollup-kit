@@ -42,6 +42,21 @@ export declare function send(
   log?: (line: string) => void,
 ): Promise<Sent | null>;
 
+/** Creates an SPL mint with `payer` as mint authority; returns its address. */
+export declare function createMint(o: { send: boolean }, rpc: Rpc<SolanaRpcApi>, payer: TransactionSigner, decimals: number, log?: (line: string) => void): Promise<Address>;
+/** Creates `owner`'s associated token account if needed; returns its address. */
+export declare function createTokenAccount(o: { send: boolean }, rpc: Rpc<SolanaRpcApi>, payer: TransactionSigner, owner: Address, mint: Address, log?: (line: string) => void): Promise<Address>;
+/** Mints to `owner`'s associated token account, creating it if needed; returns its address. */
+export declare function mintTo(
+  o: { send: boolean },
+  rpc: Rpc<SolanaRpcApi>,
+  authority: TransactionSigner,
+  mint: Address,
+  owner: Address,
+  amount: bigint | number | string,
+  log?: (line: string) => void,
+): Promise<Address>;
+
 export declare function accountBytes(rpc: Rpc<SolanaRpcApi>, account: Address): Promise<{ owner: Address; lamports: bigint; data: Uint8Array } | null>;
 export declare function loadJson(path: string): unknown;
 export declare function banner(o: Options, what: string, log?: (line: string) => void): void;

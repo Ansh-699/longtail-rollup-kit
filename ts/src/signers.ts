@@ -3,7 +3,7 @@
  * `SigningWallet`. Each takes the wallet library's own object, typed
  * structurally, so this package depends on none of them.
  */
-import { getTransactionDecoder, getTransactionEncoder, signTransaction, type KeyPairSigner } from "@solana/kit";
+import { getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, type KeyPairSigner } from "@solana/kit";
 import type { SigningWallet, SolanaChain } from "./execute.js";
 
 /** A wallet that cannot sign: before sign-in, or with no wallet selected. */
@@ -14,12 +14,16 @@ export const noSigner: SigningWallet = {
   },
 };
 
-/** Signs locally with a key pair (a session key, a script's keypair). */
+/**
+ * Signs locally with a key pair (a session key, a script's keypair). It
+ * signs its own part and leaves other signers' slots as they are, so it
+ * also works on a transaction a relayer pays for.
+ */
 export function keyPairSigner(signer: KeyPairSigner): SigningWallet {
   return {
     address: signer.address,
     signTransaction: async (bytes) => {
-      const signed = await signTransaction([signer.keyPair], getTransactionDecoder().decode(bytes));
+      const signed = await partiallySignTransaction([signer.keyPair], getTransactionDecoder().decode(bytes));
       return new Uint8Array(getTransactionEncoder().encode(signed));
     },
   };

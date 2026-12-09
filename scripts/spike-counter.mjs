@@ -32,14 +32,15 @@ import {
   r,
   rs,
   SYSTEM_PROGRAM_ID,
+  topUp,
+  topUpRentPoolPda,
+  transferInstruction,
   w,
   ws,
 } from "../dist/index.js";
 import { accountBytes, banner, loadSigner, options, rpcFor, send } from "./lib.mjs";
 
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
-/** MagicBlock's ephemeral SPL program, which also moves lamports to a delegated account. */
-const EPHEMERAL_SPL_PROGRAM_ID = address("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
 const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
 
 const o = options({ program: process.env.COUNTER_PROGRAM_ID, out: "", float: "10000000" });
@@ -122,28 +123,6 @@ const ix = {
     instruction(program, new Data(OP.CLOSE_BOARD), [ws(me.address), r(config), w(sponsor), w(board), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID)]),
 };
 
-/**
- * Lamports from `payer` on L1 to the delegated `destination` in the rollup:
- * the same instruction as feed-kit's `delegated_lamports_transfer`.
- */
-async function topUp(payer, destination, amount) {
-  const salt = crypto.getRandomValues(new Uint8Array(32));
-  const lamportsPda = await pda(EPHEMERAL_SPL_PROGRAM_ID, ["lamports", addressBytes(payer), addressBytes(destination), salt]);
-  return instruction(EPHEMERAL_SPL_PROGRAM_ID, new Data(20).u64(amount).raw(salt), [
-    ws(payer),
-    w(await pda(EPHEMERAL_SPL_PROGRAM_ID, ["rent"])),
-    w(lamportsPda),
-    r(EPHEMERAL_SPL_PROGRAM_ID),
-    w(await pda(EPHEMERAL_SPL_PROGRAM_ID, ["buffer", addressBytes(lamportsPda)])),
-    w(await pda(DELEGATION_PROGRAM_ID, ["delegation", addressBytes(lamportsPda)])),
-    w(await pda(DELEGATION_PROGRAM_ID, ["delegation-metadata", addressBytes(lamportsPda)])),
-    r(DELEGATION_PROGRAM_ID),
-    r(SYSTEM_PROGRAM_ID),
-    w(destination),
-    r(await pda(DELEGATION_PROGRAM_ID, ["delegation", addressBytes(destination)])),
-  ]);
-}
-
 const u64 = (data, offset) => new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(offset, true);
 // Counter: count @48, settled @56. Tally: recorded @48, records @56.
 const readCounter = async (rpc) => {
@@ -212,8 +191,7 @@ const sponsorUnfunded = await lamportsOf(er, sponsor);
 if (local) {
   // The ephemeral SPL program pays the rent of its one-shot transfer
   // accounts from a shared pool, which a fresh local validator starts empty.
-  const pool = await pda(EPHEMERAL_SPL_PROGRAM_ID, ["rent"]);
-  await step("Fund the local rent pool", l1, [instruction(SYSTEM_PROGRAM_ID, new Data().u32(2).u64(50_000_000), [ws(me.address), w(pool)])], me);
+  await step("Fund the local rent pool", l1, [transferInstruction(me.address, await topUpRentPoolPda(), 50_000_000)], me);
 }
 await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, float)], me);
 const funded = await until("the top-up in the rollup", async () => (await lamportsOf(er, sponsor)) >= sponsorUnfunded + float);

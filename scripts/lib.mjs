@@ -4,6 +4,9 @@
 // Nothing here deploys or spends unless the user asks.
 //
 //   import { options, loadSigner, rpcFor, send, banner } from "rollup-kit-web/scripts";
+//
+// The token helpers use the package's own builders, so `dist/` must be
+// built (`pnpm install` does it).
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import {
@@ -11,6 +14,7 @@ import {
   createKeyPairSignerFromBytes,
   createSolanaRpc,
   createTransactionMessage,
+  generateKeyPairSigner,
   getBase64EncodedWireTransaction,
   getSignatureFromTransaction,
   pipe,
@@ -18,6 +22,7 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
 } from "@solana/kit";
+import { ataPda, createAtaInstruction, createMintInstructions, MINT_SIZE, mintToInstruction } from "../dist/index.js";
 
 export const CLUSTERS = {
   devnet: "https://api.devnet.solana.com",
@@ -126,6 +131,40 @@ async function fetchTx(rpc, signature) {
     await new Promise((r) => setTimeout(r, 100));
   }
   return null;
+}
+
+/** The rent-exempt minimum of an SPL mint on every cluster so far; a dry run uses it instead of asking. */
+const MINT_RENT = 1_461_600n;
+
+/**
+ * Creates an SPL mint with `payer` as its mint authority (and no freeze
+ * authority) and returns its address. `payer` pays and signs; the mint's
+ * own key is made here and used once. In a dry run the address is real but
+ * nothing exists at it.
+ */
+export async function createMint(o, rpc, payer, decimals, log = console.log) {
+  const mint = await generateKeyPairSigner();
+  const lamports = o.send ? await rpc.getMinimumBalanceForRentExemption(BigInt(MINT_SIZE)).send() : MINT_RENT;
+  const instructions = createMintInstructions({ payer: payer.address, mint: mint.address, decimals, authority: payer.address, lamports });
+  await send(o, rpc, `create mint ${mint.address} (${decimals} decimals)`, instructions, payer, [mint], log);
+  return mint.address;
+}
+
+/** Creates `owner`'s associated token account for `mint` if it is not there, paid by `payer`, and returns its address. */
+export async function createTokenAccount(o, rpc, payer, owner, mint, log = console.log) {
+  await send(o, rpc, `token account of ${owner} for ${mint}`, [await createAtaInstruction(payer.address, owner, mint)], payer, [], log);
+  return ataPda(owner, mint);
+}
+
+/**
+ * Mints `amount` atoms of `mint` to `owner`, creating the associated token
+ * account first if needed. `authority` is the mint authority; it pays and
+ * signs. Returns the token account's address.
+ */
+export async function mintTo(o, rpc, authority, mint, owner, amount, log = console.log) {
+  const instructions = [await createAtaInstruction(authority.address, owner, mint), await mintToInstruction(mint, owner, authority.address, amount)];
+  await send(o, rpc, `mint ${amount} of ${mint} to ${owner}`, instructions, authority, [], log);
+  return ataPda(owner, mint);
 }
 
 export async function accountBytes(rpc, account) {
