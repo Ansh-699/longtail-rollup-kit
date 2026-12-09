@@ -8,11 +8,16 @@
 //!   calls, byte-checked against the official crates in `tests/encodings.rs`.
 //! * [`session`]: scoped session keys.
 //! * [`reference`]: a reporter-posted value slot with move and confidence caps.
+//! * `per` (cargo feature `per`): private rollup permissions, Hydra cranks,
+//!   VRF and ephemeral token accounts through the official crate.
 //!
 //! The program that uses the kit owns the panic handler, the entrypoint and
 //! every account: the kit holds no program id and no state of its own. See
 //! `examples/counter` for a complete program.
 #![no_std]
+// `AccountView` is `Copy` only with pinocchio's `copy` feature, which the
+// `per` feature turns on and a plain build does not: `.clone()` works in both.
+#![allow(clippy::clone_on_copy)]
 
 #[cfg(test)]
 extern crate std;
@@ -22,6 +27,8 @@ pub use pinocchio_system;
 
 pub mod account;
 pub mod magicblock;
+#[cfg(feature = "per")]
+pub mod per;
 pub mod reader;
 pub mod reference;
 pub mod session;

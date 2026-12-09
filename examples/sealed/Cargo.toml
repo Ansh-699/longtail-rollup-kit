@@ -1,0 +1,26 @@
+[package]
+name = "sealed"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Spike program for the private rollup: a sealed account, a Hydra crank, a VRF draw and an ephemeral token account through rollup-kit's `per` feature"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = []
+bpf-entrypoint = []
+runtime-tests = []
+
+[dependencies]
+rollup-kit = { path = "../../crates/rollup-kit", features = ["per"] }
+pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
+pinocchio-system = { version = "=0.6.1", default-features = false }
+
+[dev-dependencies]
+rollup-kit-test = { path = "../../crates/rollup-kit-test" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }

@@ -19,6 +19,9 @@
 //!   buffer as signer, and requires the account back under the owner
 //!   program with the same bytes.
 #![cfg_attr(target_os = "solana", no_std)]
+// `AccountView` is `Copy` only when another crate in the build turns on
+// pinocchio's `copy` feature.
+#![allow(clippy::clone_on_copy)]
 
 use pinocchio::{
     cpi::{invoke_signed, Signer},

@@ -1,0 +1,416 @@
+#![cfg(feature = "runtime-tests")]
+//! The built `sealed.so` in LiteSVM, with a recorder in place of each
+//! program it calls (permission, Hydra, VRF, ephemeral SPL). The recorder
+//! accepts everything, so these tests show only what leaves this program:
+//!
+//! * the calls of the official crate run under `no_allocator!()` (an
+//!   allocation would abort the transaction),
+//! * each CPI carries the accounts, signers and bytes written below,
+//! * the program's own checks refuse what they should.
+//!
+//! What the real programs do with these calls is not tested anywhere yet.
+
+use rollup_kit::per::{acl, crank, spl, vrf};
+use rollup_kit::pinocchio::error::ProgramError;
+use rollup_kit::Error as KitError;
+use rollup_kit_test::*;
+use sealed::{opcode::*, Book, Error, BOOK_SEED, CRANK_SEED, ID, PROGRAM_IDENTITY};
+
+/// `Sysvar1nstructions1111111111111111111111111`.
+const INSTRUCTIONS_SYSVAR: Address = Address::new_from_array([
+    6, 167, 213, 23, 24, 123, 209, 102, 53, 218, 212, 4, 85, 253, 194, 192, 193, 36, 198, 143, 33,
+    86, 117, 165, 219, 186, 203, 95, 8, 0, 0, 0,
+]);
+const HYDRA: Address = crank::HYDRA_EPHEMERAL_PROGRAM_ID;
+
+fn book() -> Address {
+    Address::find_program_address(&[BOOK_SEED], &ID).0
+}
+
+/// The program, a recorder at every program it calls, and an initialised
+/// book (not delegated: LiteSVM is one ledger).
+fn setup() -> Env {
+    let mut env = Env::new(ID, program_so!("sealed"));
+    for program in [
+        acl::PERMISSION_PROGRAM_ID,
+        HYDRA,
+        vrf::VRF_PROGRAM_ID,
+        spl::ESPL_TOKEN_PROGRAM_ID,
+    ] {
+        env.load_recorder(program);
+    }
+    let mut data = vec![INIT];
+    data.extend_from_slice(&[0; 32]);
+    let accounts = vec![ws(env.payer.pubkey()), w(book()), r(SYSTEM)];
+    env.send_payer(env.ix(data, accounts)).expect("Init");
+    env
+}
+
+fn seen(call: &MagicCall) -> Vec<(Address, bool, bool)> {
+    call.accounts
+        .iter()
+        .map(|a| (a.address, a.is_signer, a.is_writable))
+        .collect()
+}
+
+#[test]
+fn init_creates_the_book_once() {
+    let mut env = setup();
+    let state = env.get::<Book>(&book());
+    assert_eq!((state.disc, state.bids, state.best), (*b"SEALBOOK", 0, 0));
+    assert_eq!(env.owner(&book()), Some(ID));
+    let mut data = vec![INIT];
+    data.extend_from_slice(&[0; 32]);
+    let accounts = vec![ws(env.payer.pubkey()), w(book()), r(SYSTEM)];
+    assert_err(
+        env.send_payer(env.ix(data, accounts)),
+        KitError::AlreadyInitialized,
+    );
+}
+
+#[test]
+fn seal_asks_for_a_private_permission_with_no_members() {
+    let mut env = setup();
+    let permission = acl::permission_pda_from_permissioned_account(&book());
+    let seal =
+        |env: &mut Env, accounts: Vec<AccountMeta>| env.send_payer(env.ix(vec![SEAL], accounts));
+    let good = vec![
+        w(book()),
+        w(permission),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+        r(acl::PERMISSION_PROGRAM_ID),
+    ];
+
+    let meta = seal(&mut env, good.clone()).expect("Seal");
+    let calls = recorded_calls(&meta, &acl::PERMISSION_PROGRAM_ID);
+    assert_eq!(calls.len(), 1);
+    // CreateEphemeralPermission (6), private, and not one member.
+    assert_eq!(calls[0].data, [6, 0, 0, 0, 0, 0, 0, 0, 1]);
+    // payer, permissioned account, permission, vault, magic program. The
+    // book is both payer and permissioned account, and signs.
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (book(), true, true),
+            (book(), true, true),
+            (permission, false, true),
+            (MAGIC_VAULT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
+
+    // Any other account in one of the fixed places is refused.
+    for (index, wrong, error) in [
+        (1, w(MAGIC_VAULT), KitError::InvalidAccount),
+        (2, w(permission), KitError::MagicBlockInvalidAccount),
+        (3, r(SYSTEM), KitError::MagicBlockInvalidAccount),
+        (4, r(MAGIC_PROGRAM), KitError::MagicBlockInvalidAccount),
+    ] {
+        let mut bad = good.clone();
+        bad[index] = wrong;
+        assert_err(seal(&mut env, bad), error);
+    }
+}
+
+#[test]
+fn any_wallet_bids_through_the_program() {
+    let mut env = setup();
+    let bid = |env: &mut Env, bidder: &Keypair, amount: u64| {
+        let mut data = vec![PLACE_BID];
+        data.extend_from_slice(&amount.to_le_bytes());
+        env.send(
+            env.ix(data, vec![rs(bidder.pubkey()), w(book())]),
+            &[bidder],
+        )
+    };
+    let alice = env.funded(Keypair::new());
+    let bob = env.funded(Keypair::new());
+    bid(&mut env, &alice, 70).unwrap();
+    bid(&mut env, &bob, 90).unwrap();
+    // A tie goes to the earlier bid; a lower bid changes nothing but the count.
+    bid(&mut env, &alice, 90).unwrap();
+    bid(&mut env, &alice, 10).unwrap();
+    let state = env.get::<Book>(&book());
+    assert_eq!(
+        (state.bids, state.best, state.best_bidder),
+        (4, 90, bob.pubkey().to_bytes())
+    );
+
+    // Naming a bidder who did not sign is refused.
+    let mut data = vec![PLACE_BID];
+    data.extend_from_slice(&1_000u64.to_le_bytes());
+    let forged = env.ix(data, vec![r(bob.pubkey()), w(book())]);
+    assert_err(
+        env.send(forged, &[&alice]),
+        ProgramError::MissingRequiredSignature,
+    );
+    assert_eq!(env.get::<Book>(&book()).best, 90);
+}
+
+fn schedule_accounts(crank_address: Address) -> Vec<AccountMeta> {
+    vec![
+        w(book()),
+        w(crank_address),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+        r(HYDRA),
+        r(INSTRUCTIONS_SYSVAR),
+    ]
+}
+
+fn schedule(
+    env: &mut Env,
+    interval: u64,
+    accounts: Vec<AccountMeta>,
+) -> Result<TransactionMetadata, String> {
+    let mut data = vec![SCHEDULE];
+    data.extend_from_slice(&interval.to_le_bytes());
+    env.send_payer(env.ix(data, accounts))
+}
+
+#[test]
+fn schedule_creates_one_crank_that_calls_tick() {
+    let mut env = setup();
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+
+    // The wrong crank address, a zero interval or the wrong Hydra program.
+    assert_err(
+        schedule(&mut env, 20, schedule_accounts(MAGIC_VAULT)),
+        KitError::MagicBlockInvalidAccount,
+    );
+    assert_err(
+        schedule(&mut env, 0, schedule_accounts(crank_address)),
+        Error::InvalidInstruction,
+    );
+    let mut wrong_program = schedule_accounts(crank_address);
+    wrong_program[4] = r(SYSTEM);
+    assert_err(
+        schedule(&mut env, 20, wrong_program),
+        KitError::MagicBlockInvalidAccount,
+    );
+
+    let meta = schedule(&mut env, 20, schedule_accounts(crank_address)).expect("Schedule");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    // Hydra `Create`: discriminator, seed, authority (none), start slot,
+    // interval, remaining (0 = forever), tip, compute limit, then the one
+    // scheduled instruction: account count, data length, program, metas
+    // (flag 2 = writable), data.
+    let mut expected = vec![0u8];
+    expected.extend_from_slice(&CRANK_SEED);
+    expected.extend_from_slice(&[0; 32]);
+    for value in [0u64, 20, 0, 0] {
+        expected.extend_from_slice(&value.to_le_bytes());
+    }
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.push(2);
+    expected.extend_from_slice(&1u16.to_le_bytes());
+    expected.extend_from_slice(ID.as_ref());
+    expected.push(2);
+    expected.extend_from_slice(book().as_ref());
+    expected.push(0);
+    expected.extend_from_slice(INSTRUCTIONS_SYSVAR.as_ref());
+    expected.push(TICK);
+    assert_eq!(calls[0].data, expected);
+    // sponsor (the book, signing), crank, vault, magic program.
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (book(), true, true),
+            (crank_address, false, true),
+            (MAGIC_VAULT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
+    assert_eq!(env.get::<Book>(&book()).crank, crank_address.to_bytes());
+
+    // One crank only.
+    assert_err(
+        schedule(&mut env, 20, schedule_accounts(crank_address)),
+        Error::InvalidInstruction,
+    );
+}
+
+#[test]
+fn tick_runs_only_behind_a_trigger_of_its_own_crank() {
+    let mut env = setup();
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    schedule(&mut env, 20, schedule_accounts(crank_address)).unwrap();
+    let cranker = env.funded(Keypair::new());
+    let tick = env.ix(vec![TICK], vec![w(book()), r(INSTRUCTIONS_SYSVAR)]);
+    // What Hydra's cranker sends: `Trigger` (1) over the crank, itself and
+    // the instructions sysvar, then the scheduled instruction.
+    let trigger = |program: Address, crank: Address| Instruction {
+        program_id: program,
+        accounts: vec![w(crank), ws(cranker.pubkey()), r(INSTRUCTIONS_SYSVAR)],
+        data: vec![1],
+    };
+
+    // On its own, behind another crank's trigger, or behind a look-alike
+    // from another program: refused.
+    assert_err(env.send(tick.clone(), &[&cranker]), Error::Unauthorized);
+    assert_err(
+        env.send_all(&[trigger(HYDRA, MAGIC_VAULT), tick.clone()], &[&cranker]),
+        Error::Unauthorized,
+    );
+    env.load_recorder(Address::new_from_array([77; 32]));
+    assert_err(
+        env.send_all(
+            &[
+                trigger(Address::new_from_array([77; 32]), crank_address),
+                tick.clone(),
+            ],
+            &[&cranker],
+        ),
+        Error::Unauthorized,
+    );
+    // Not directly behind the trigger: the crank schedules one instruction.
+    assert_err(
+        env.send_all(
+            &[trigger(HYDRA, crank_address), tick.clone(), tick.clone()],
+            &[&cranker],
+        ),
+        Error::Unauthorized,
+    );
+    assert_eq!(env.get::<Book>(&book()).ticks, 0);
+
+    env.send_all(&[trigger(HYDRA, crank_address), tick.clone()], &[&cranker])
+        .expect("Tick behind its crank");
+    env.send_all(&[trigger(HYDRA, crank_address), tick], &[&cranker])
+        .unwrap();
+    assert_eq!(env.get::<Book>(&book()).ticks, 2);
+}
+
+#[test]
+fn draw_requests_randomness_signed_by_the_program_identity() {
+    let mut env = setup();
+    let identity = Address::new_from_array(PROGRAM_IDENTITY.0);
+    assert_eq!(
+        identity,
+        Address::find_program_address(&[b"identity"], &ID).0,
+        "the compile-time PDA is the real one"
+    );
+    let queue = vrf::DEFAULT_EPHEMERAL_QUEUE;
+    let slot_hashes = Address::new_from_array([9; 32]);
+    let payer = env.payer.pubkey();
+    let mut data = vec![DRAW];
+    data.extend_from_slice(&[5; 32]);
+    let accounts = vec![
+        ws(payer),
+        r(book()),
+        r(identity),
+        w(queue),
+        r(SYSTEM),
+        r(slot_hashes),
+        r(vrf::VRF_PROGRAM_ID),
+    ];
+    let meta = env
+        .send_payer(env.ix(data.clone(), accounts.clone()))
+        .expect("Draw");
+    let calls = recorded_calls(&meta, &vrf::VRF_PROGRAM_ID);
+    assert_eq!(calls.len(), 1);
+    // The scoped request (10), then borsh: caller seed, callback program,
+    // callback discriminator, callback accounts (address, signer,
+    // writable), callback args.
+    let mut expected = vec![10u8, 0, 0, 0, 0, 0, 0, 0];
+    expected.extend_from_slice(&[5; 32]);
+    expected.extend_from_slice(ID.as_ref());
+    expected.extend_from_slice(&1u32.to_le_bytes());
+    expected.push(ON_DRAW);
+    expected.extend_from_slice(&1u32.to_le_bytes());
+    expected.extend_from_slice(book().as_ref());
+    expected.extend_from_slice(&[0, 1]);
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(calls[0].data, expected);
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (payer, true, true),
+            (identity, true, false),
+            (queue, false, true),
+            (SYSTEM, false, false),
+            (slot_hashes, false, false),
+        ]
+    );
+
+    // Some other account as the identity or the VRF program is refused.
+    for (index, wrong) in [(2, r(book())), (6, r(SYSTEM))] {
+        let mut bad = accounts.clone();
+        bad[index] = wrong;
+        assert_err(
+            env.send_payer(env.ix(data.clone(), bad)),
+            KitError::InvalidAccount,
+        );
+    }
+}
+
+#[test]
+fn only_the_vrf_program_can_deliver_randomness() {
+    let mut env = setup();
+    let mut data = vec![ON_DRAW];
+    data.extend_from_slice(&[42; 32]);
+    // The VRF program's signer for this program: its address is known, but
+    // only the VRF program can sign for it.
+    let vrf_signer = sealed::VRF_CALLBACK_SIGNER;
+    assert_eq!(
+        vrf_signer,
+        Address::find_program_address(&[b"identity", ID.as_ref()], &vrf::VRF_PROGRAM_ID).0
+    );
+    let unsigned = env.ix(data.clone(), vec![r(vrf_signer), w(book())]);
+    assert_err(env.send_payer(unsigned), Error::Unauthorized);
+    let impostor = env.ix(data, vec![rs(env.payer.pubkey()), w(book())]);
+    assert_err(env.send_payer(impostor), Error::Unauthorized);
+    assert_eq!(env.get::<Book>(&book()).randomness, [0; 32]);
+}
+
+#[test]
+fn open_token_account_calls_the_ephemeral_token_program() {
+    let mut env = setup();
+    let payer = env.payer.pubkey();
+    let (eata, mint) = (
+        Address::new_from_array([31; 32]),
+        Address::new_from_array([32; 32]),
+    );
+    let accounts = vec![
+        ws(payer),
+        r(book()),
+        w(eata),
+        r(mint),
+        r(SYSTEM),
+        r(spl::ESPL_TOKEN_PROGRAM_ID),
+    ];
+    let meta = env
+        .send_payer(env.ix(vec![OPEN_TOKEN_ACCOUNT], accounts.clone()))
+        .expect("OpenTokenAccount");
+    let calls = recorded_calls(&meta, &spl::ESPL_TOKEN_PROGRAM_ID);
+    assert_eq!(calls.len(), 1);
+    // InitializeEphemeralAta (0) over: account, payer, user, mint, system.
+    assert_eq!(calls[0].data, [0]);
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (eata, false, true),
+            (payer, true, true),
+            (book(), false, false),
+            (mint, false, false),
+            (SYSTEM, false, false),
+        ]
+    );
+
+    let mut bad = accounts;
+    bad[5] = r(SYSTEM);
+    assert_err(
+        env.send_payer(env.ix(vec![OPEN_TOKEN_ACCOUNT], bad)),
+        KitError::InvalidAccount,
+    );
+}
+
+#[test]
+fn unknown_instructions_are_refused() {
+    let mut env = setup();
+    for data in [vec![], vec![8], vec![255]] {
+        let ix = env.ix(data, vec![w(book())]);
+        assert_err(env.send_payer(ix), Error::InvalidInstruction);
+    }
+}

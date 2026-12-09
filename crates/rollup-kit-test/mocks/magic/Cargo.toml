@@ -4,12 +4,13 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Test stand-in for the MagicBlock Magic program: records every call, hands over staged ephemeral accounts"
+description = "Test stand-in for the MagicBlock Magic program: records every call it receives, at any address, and hands over staged ephemeral accounts"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
+rollup-kit = { path = "../../../rollup-kit" }
 pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
 
 [lints.rust]

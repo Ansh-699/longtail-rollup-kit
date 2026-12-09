@@ -1,0 +1,376 @@
+//! Sealed: the spike program for the private rollup, written against
+//! rollup-kit's `per` feature. Code only: it builds for SBF and its calls
+//! are well formed, but nothing here has met the real permission, Hydra,
+//! VRF or ephemeral SPL programs.
+//!
+//! One `Book` account (`"book"`) holds the best bid of a sealed auction.
+//!
+//! * `Seal` makes the book private with an empty member list, so no wallet
+//!   can read it through the private rollup.
+//! * `PlaceBid` lets any wallet, a member of nothing, make the program read
+//!   and write the sealed book.
+//! * `Schedule` has a Hydra crank call `Tick` on a timer; `Tick` refuses any
+//!   other caller.
+//! * `Draw` asks the VRF program for randomness; `OnDraw` takes the callback
+//!   and refuses any other caller.
+//! * `OpenTokenAccount` opens an ephemeral token account owned by the book.
+//!
+//! What the devnet spike has to show is listed in the README.
+#![no_std]
+
+pinocchio::nostd_panic_handler!();
+
+use pinocchio::{
+    cpi::Signer, error::ProgramError, instruction::InstructionAccount, AccountView, Address,
+    ProgramResult,
+};
+use pinocchio_system::instructions::Transfer;
+use rollup_kit::{
+    account::{bytes_mut, create_pda, init_header, load, load_mut, Layout},
+    magicblock::{self, DelegationTail},
+    per::{acl, crank, spl, vrf},
+    seeds, Error as KitError, Reader,
+};
+
+include!(concat!(env!("OUT_DIR"), "/program_id.rs"));
+
+pub mod opcode {
+    pub const INIT: u8 = 0;
+    pub const SEAL: u8 = 1;
+    pub const PLACE_BID: u8 = 2;
+    pub const SCHEDULE: u8 = 3;
+    pub const TICK: u8 = 4;
+    pub const DRAW: u8 = 5;
+    pub const ON_DRAW: u8 = 6;
+    pub const OPEN_TOKEN_ACCOUNT: u8 = 7;
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidInstruction = 0x7000,
+    Unauthorized = 0x7001,
+}
+
+impl From<Error> for ProgramError {
+    fn from(error: Error) -> Self {
+        ProgramError::Custom(error as u32)
+    }
+}
+
+pub const BOOK_SEED: &[u8] = b"book";
+/// What the book takes into the rollup to sponsor its permission (sized as
+/// the official crate sizes one with no members) and its crank.
+pub const SPONSOR_LAMPORTS: u64 = magicblock::ephemeral_rent(acl::EphemeralPermission::size_of(0))
+    + magicblock::ephemeral_rent(512);
+/// Seed of the one crank this program schedules.
+pub const CRANK_SEED: [u8; 32] = *b"sealed-tick-00000000000000000000";
+
+/// This program's `["identity"]` PDA, which signs randomness requests.
+/// Derived at compile time: doing it in the program costs hundreds of
+/// thousands of compute units.
+pub const PROGRAM_IDENTITY: ([u8; 32], u8) = vrf::program_identity_pda_const(&ID);
+/// The VRF program's signer for callbacks into this program:
+/// `["identity", this program]` under the VRF program.
+pub const VRF_CALLBACK_SIGNER: Address =
+    Address::new_from_array(vrf::scoped_vrf_identity_const(&ID).0);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Book {
+    pub disc: [u8; 8],
+    pub version: u8,
+    pub bump: u8,
+    pub _pad: [u8; 6],
+    pub bids: u64,
+    pub best: u64,
+    pub best_bidder: [u8; 32],
+    /// Times the crank ran `Tick`.
+    pub ticks: u64,
+    /// The crank `Schedule` created; `Tick` accepts no other caller.
+    pub crank: [u8; 32],
+    /// The last VRF output.
+    pub randomness: [u8; 32],
+}
+
+unsafe impl Layout for Book {
+    const DISC: [u8; 8] = *b"SEALBOOK";
+}
+
+const _: () = assert!(size_of::<Book>() == 136);
+
+pub fn process_instruction(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if program_id != &ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let accounts: &[AccountView] = accounts;
+    if data.starts_with(&magicblock::EXTERNAL_UNDELEGATE_DISCRIMINATOR) {
+        return magicblock::external_undelegate(program_id, accounts, data);
+    }
+    let (&tag, rest) = data.split_first().ok_or(Error::InvalidInstruction)?;
+    let data = &mut Reader(rest);
+    use opcode::*;
+    match tag {
+        INIT => init(program_id, accounts, data),
+        SEAL => seal(program_id, accounts),
+        PLACE_BID => place_bid(program_id, accounts, data),
+        SCHEDULE => schedule(program_id, accounts, data),
+        TICK => tick(program_id, accounts),
+        DRAW => draw(program_id, accounts, data),
+        ON_DRAW => on_draw(program_id, accounts, data),
+        OPEN_TOKEN_ACCOUNT => open_token_account(program_id, accounts),
+        _ => Err(Error::InvalidInstruction.into()),
+    }
+}
+
+fn load_book<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a mut Book, ProgramError> {
+    load_mut::<Book, 1>(view, &[BOOK_SEED], program_id)
+}
+
+/// 0 `Init` (mainnet): `[payer (s,w), book (w), system_program]`, then a
+/// delegation tail for the book when a validator is given. Data `validator
+/// [32]` (zero = stay on mainnet).
+fn init(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [payer, book, system, tail @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let validator = data.key()?;
+    if !payer.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let (address, bump) = Address::find_program_address(&[BOOK_SEED], program_id);
+    if *book.address() != address {
+        return Err(KitError::InvalidAccount.into());
+    }
+    let b = [bump];
+    let book_seeds = seeds!(BOOK_SEED, &b);
+    let signer = Signer::from(&book_seeds);
+    create_pda(
+        payer,
+        book,
+        Book::LEN,
+        program_id,
+        core::slice::from_ref(&signer),
+    )?;
+    init_header::<Book>(bytes_mut(book), bump)?;
+    if validator != [0; 32] {
+        Transfer {
+            from: payer,
+            to: book,
+            lamports: SPONSOR_LAMPORTS,
+        }
+        .invoke()?;
+        magicblock::delegate(
+            program_id,
+            book,
+            &[BOOK_SEED],
+            &signer,
+            payer,
+            system,
+            &DelegationTail::parse(tail)?,
+            &Address::new_from_array(validator),
+        )?;
+    }
+    Ok(())
+}
+
+/// 1 `Seal` (rollup; anyone): `[book (w), permission (w), magic_vault (w),
+/// magic_program, permission_program]`. The book signs for itself and pays
+/// the permission's rent.
+fn seal(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [book, permission, magic_vault, magic_program, permission_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let state = load_book(book, program_id)?;
+    if *permission.address() != acl::permission_pda_from_permissioned_account(book.address()) {
+        return Err(KitError::InvalidAccount.into());
+    }
+    let b = [state.bump];
+    let book_seeds = seeds!(BOOK_SEED, &b);
+    acl::seal(
+        book,
+        permission,
+        book,
+        magic_vault,
+        magic_program,
+        permission_program,
+        &[Signer::from(&book_seeds)],
+    )
+}
+
+/// 2 `PlaceBid` (rollup; any wallet): `[bidder (s), book (w)]`, data `amount
+/// u64`. The bidder is a member of nothing and cannot read the book; the
+/// program reads and writes it for them. Earliest wins ties.
+fn place_bid(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [bidder, book, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let amount = data.u64()?;
+    if !bidder.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let state = load_book(book, program_id)?;
+    state.bids = state
+        .bids
+        .checked_add(1)
+        .ok_or(KitError::ArithmeticOverflow)?;
+    if amount > state.best {
+        state.best = amount;
+        state.best_bidder = bidder.address().to_bytes();
+    }
+    Ok(())
+}
+
+/// 3 `Schedule` (rollup; once): `[book (w), crank (w), magic_vault (w),
+/// magic_program, hydra_program, instructions_sysvar]`, data
+/// `interval_slots u64`. Creates the crank, sponsored by the book, that
+/// calls `Tick` every `interval_slots` rollup slots.
+fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [book, crank_view, magic_vault, magic_program, hydra_program, instructions, ..] = accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let interval_slots = data.u64()?;
+    let state = load_book(book, program_id)?;
+    if interval_slots == 0 || state.crank != [0; 32] {
+        return Err(Error::InvalidInstruction.into());
+    }
+    state.crank = crank_view.address().to_bytes();
+    let b = [state.bump];
+    let book_seeds = seeds!(BOOK_SEED, &b);
+    // Exactly what Hydra will send: `Tick` over the book and the
+    // instructions sysvar. No signer, and neither the crank nor the cranker.
+    let metas = [
+        crank::SchedMeta::writable(book.address().to_bytes()),
+        crank::SchedMeta::readonly(instructions.address().to_bytes()),
+    ];
+    crank::schedule(
+        book,
+        crank_view,
+        magic_vault,
+        magic_program,
+        hydra_program,
+        CRANK_SEED,
+        [0; 32],
+        interval_slots,
+        crank::ScheduledIx {
+            program_id: program_id.to_bytes(),
+            metas: &metas,
+            data: &[opcode::TICK],
+        },
+        &[Signer::from(&book_seeds)],
+    )
+}
+
+/// 4 `Tick` (rollup; the crank only): `[book (w), instructions_sysvar]`.
+/// The instructions sysvar shows the Hydra `Trigger` that precedes this
+/// instruction and the crank it ran for.
+fn tick(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [book, instructions, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let state = load_book(book, program_id)?;
+    crank::require_hydra_crank(instructions, &Address::new_from_array(state.crank), 0)
+        .map_err(|_| Error::Unauthorized)?;
+    state.ticks += 1;
+    Ok(())
+}
+
+/// 5 `Draw` (anyone pays): `[payer (s,w), book, identity, oracle_queue (w),
+/// system_program, slot_hashes, vrf_program]`, data `caller_seed [32]`.
+/// Requests randomness; the VRF program answers with `OnDraw`.
+fn draw(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [payer, book, identity, oracle_queue, system_program, slot_hashes, vrf_program, ..] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let caller_seed = data.key()?;
+    load::<Book, 1>(book, &[BOOK_SEED], program_id, false)?;
+    if identity.address().to_bytes() != PROGRAM_IDENTITY.0
+        || *vrf_program.address() != vrf::VRF_PROGRAM_ID
+    {
+        return Err(KitError::InvalidAccount.into());
+    }
+    let callback_accounts = [InstructionAccount::writable(book.address())];
+    let request = vrf::RequestRandomnessCpi {
+        payer,
+        program_identity: identity,
+        oracle_queue,
+        system_program,
+        slot_hashes,
+        vrf_program,
+        request: vrf::RequestRandomness {
+            high_priority: false,
+            caller_seed,
+            callback_program_id: program_id,
+            callback_discriminator: &[opcode::ON_DRAW],
+            callback_accounts_metas: &callback_accounts,
+            callback_args: &[],
+        },
+    };
+    let bump = [PROGRAM_IDENTITY.1];
+    let identity_seeds = seeds!(vrf::IDENTITY_SEED, &bump);
+    let mut buffer = [0u8; vrf::RequestRandomness::serialized_size_for(1, 1, 0)];
+    request.invoke_signed(&mut buffer, &[Signer::from(&identity_seeds)])
+}
+
+/// 6 `OnDraw` (the VRF program's callback): `[vrf_signer (s), book (w)]`,
+/// data `randomness [32]`. Only the VRF program can sign as its identity
+/// PDA for this program.
+fn on_draw(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [vrf_signer, book, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let randomness = data.key()?;
+    if !vrf_signer.is_signer() || *vrf_signer.address() != VRF_CALLBACK_SIGNER {
+        return Err(Error::Unauthorized.into());
+    }
+    load_book(book, program_id)?.randomness = randomness;
+    Ok(())
+}
+
+/// 7 `OpenTokenAccount` (anyone pays): `[payer (s,w), book, eata (w), mint,
+/// system_program, espl_program]`. Opens the book's ephemeral token account
+/// for `mint`: a program-owned balance that can enter the rollup.
+fn open_token_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [payer, book, eata, mint, system_program, espl_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    load::<Book, 1>(book, &[BOOK_SEED], program_id, true)?;
+    if *espl_program.address() != spl::ESPL_TOKEN_PROGRAM_ID {
+        return Err(KitError::InvalidAccount.into());
+    }
+    spl::InitializeEphemeralAta {
+        payer,
+        eata,
+        user: book,
+        mint,
+        system_program,
+    }
+    .invoke()
+}
+
+#[cfg(feature = "bpf-entrypoint")]
+mod entrypoint {
+    use pinocchio::{no_allocator, program_entrypoint, AccountView, Address, ProgramResult};
+
+    program_entrypoint!(process_instruction);
+    // The official crate links `alloc`; nothing this program calls uses it.
+    no_allocator!();
+
+    fn process_instruction(
+        program_id: &Address,
+        accounts: &mut [AccountView],
+        data: &[u8],
+    ) -> ProgramResult {
+        crate::process_instruction(program_id, accounts, data)
+    }
+}

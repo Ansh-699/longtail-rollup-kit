@@ -285,7 +285,13 @@ impl MagicCall {
 
 /// Every CPI the mock Magic program received in a transaction, in order.
 pub fn magic_calls(meta: &TransactionMetadata) -> Vec<MagicCall> {
-    let magic = MAGIC_PROGRAM.to_string();
+    recorded_calls(meta, &MAGIC_PROGRAM)
+}
+
+/// Every call the recorder loaded at `program` received in a transaction
+/// (see [`Env::load_recorder`]), in order.
+pub fn recorded_calls(meta: &TransactionMetadata, program: &Address) -> Vec<MagicCall> {
+    let magic = program.to_string();
     let mut stack: Vec<&str> = vec![];
     let mut calls = vec![];
     for line in &meta.logs {
@@ -395,6 +401,16 @@ impl Env {
         self.svm
             .add_program(MAGIC_PROGRAM, MOCK_MAGIC_SO)
             .expect("load the mock Magic program");
+    }
+
+    /// Loads the recording mock at `program_id`: a stand-in for a program
+    /// that is not at hand (the permission program, Hydra, the VRF
+    /// program). It accepts every call and records it; read the calls with
+    /// [`recorded_calls`].
+    pub fn load_recorder(&mut self, program_id: Address) {
+        self.svm
+            .add_program(program_id, MOCK_MAGIC_SO)
+            .expect("load the recording mock");
     }
 
     /// Prepares `address` for a `create_ephemeral` call against the mock

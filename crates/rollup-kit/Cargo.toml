@@ -8,12 +8,19 @@ description = "Shared on-chain plumbing for Pinocchio programs that run in a Mag
 
 [features]
 default = []
+# Private rollup permissions, Hydra cranks, VRF and ephemeral token accounts
+# through the official crate. It needs an allocator: see `src/per.rs`.
+per = ["dep:ephemeral-rollups-pinocchio", "dep:hydra-api"]
 
 # Versions are pinned to the ones Equinox v2 ships with.
 [dependencies]
 pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
 pinocchio-system = { version = "=0.6.1", default-features = false }
 solana-address = { version = "=2.6.1", default-features = false, features = ["curve25519", "copy"] }
+ephemeral-rollups-pinocchio = { version = "=0.18.2", optional = true, default-features = false }
+# The official crate's own Hydra dependency, named here to re-export the
+# types its `crank::hydra` module leaves out.
+hydra-api = { version = "=0.2.2", optional = true, default-features = false, features = ["cpi-pinocchio", "ephemeral"] }
 
 [dev-dependencies]
 bincode = "=1.3.3"
