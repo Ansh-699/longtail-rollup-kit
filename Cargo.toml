@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/feed-kit",
     "crates/rollup-kit",
     "crates/rollup-kit-test",
     "crates/rollup-kit-test/mocks/dlp",

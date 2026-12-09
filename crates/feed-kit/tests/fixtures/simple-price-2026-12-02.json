@@ -1,0 +1,127 @@
+{
+ "anthropic-bstocks-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 110.77,
+  "usd_24h_vol": 29570407.183657315
+ },
+ "anthropic-eqx-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 110.43,
+  "usd_24h_vol": 20723.920210350236
+ },
+ "anthropic-ondo-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 110.89,
+  "usd_24h_vol": 4055168.529265539
+ },
+ "anthropic-pbc-robinhood-token": {
+  "last_updated_at": 1796239910,
+  "usd": 110.75,
+  "usd_24h_vol": 25134683.645316474
+ },
+ "anthropic-prestocks-2": {
+  "last_updated_at": 1796239910,
+  "usd": 77.52,
+  "usd_24h_vol": 115654.07935996604
+ },
+ "anthropic-xstock": {
+  "last_updated_at": 1796239910,
+  "usd": 110.81,
+  "usd_24h_vol": 6992626.105528404
+ },
+ "openai-gate-pre-ipo": {
+  "last_updated_at": 1796239910,
+  "usd": 743.06,
+  "usd_24h_vol": 6836.692077696772
+ },
+ "openai-ondo-private-market-note": {
+  "last_updated_at": 1796239910,
+  "usd": 929.38,
+  "usd_24h_vol": 2732.368858809786
+ },
+ "openai-prestocks-2": {
+  "last_updated_at": 1796239910,
+  "usd": 861.82,
+  "usd_24h_vol": 165672.74830768185
+ },
+ "openai-republic-pre-ipo": {
+  "last_updated_at": 1796239910,
+  "usd": 742.94,
+  "usd_24h_vol": 135272.33109974646
+ },
+ "openai-tessera-pre-ipo": {
+  "last_updated_at": 1796239910,
+  "usd": 1031.49,
+  "usd_24h_vol": 79816.98568730403
+ },
+ "spacex-backpack-securities": {
+  "last_updated_at": 1796239910,
+  "usd": 139.47,
+  "usd_24h_vol": 9109911.718710195
+ },
+ "spacex-bstocks-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 139.7,
+  "usd_24h_vol": 20167377.136875577
+ },
+ "spacex-ondo-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 139.73,
+  "usd_24h_vol": 2855712.574867495
+ },
+ "spacex-prestocks-2": {
+  "last_updated_at": 1796239910,
+  "usd": 117.13,
+  "usd_24h_vol": 8588.923438773307
+ },
+ "spacex-reality-protocol": {
+  "last_updated_at": 1796239910,
+  "usd": 139.56,
+  "usd_24h_vol": 765106.8614146082
+ },
+ "spacex-republic-pre-ipo": {
+  "last_updated_at": 1796239910,
+  "usd": 138.74,
+  "usd_24h_vol": 14793.016106288154
+ },
+ "spacex-robinhood-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 139.7,
+  "usd_24h_vol": 9229945.348709948
+ },
+ "spacex-xstocks": {
+  "last_updated_at": 1796239910,
+  "usd": 139.68,
+  "usd_24h_vol": 4330949.033541872
+ },
+ "tesla-backpack-securities": {
+  "last_updated_at": 1796239910,
+  "usd": 426.32,
+  "usd_24h_vol": 494741.14511978946
+ },
+ "tesla-bstocks-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 425.82,
+  "usd_24h_vol": 4252226.512981571
+ },
+ "tesla-ondo-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 425.96,
+  "usd_24h_vol": 4070304.919905869
+ },
+ "tesla-robinhood-tokenized-stock": {
+  "last_updated_at": 1796239910,
+  "usd": 425.3,
+  "usd_24h_vol": 1500977.2880533775
+ },
+ "tesla-rstock-2": {
+  "last_updated_at": 1796239910,
+  "usd": 425.19,
+  "usd_24h_vol": 153043.28777721917
+ },
+ "tesla-xstock": {
+  "last_updated_at": 1796239910,
+  "usd": 425.68,
+  "usd_24h_vol": 5779277.669456092
+ }
+}

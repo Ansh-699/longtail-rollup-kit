@@ -1,0 +1,46 @@
+{
+  "data": [
+    {
+      "id": "solana_Pool1111111111111111111111111111111111111",
+      "type": "pool",
+      "attributes": {
+        "base_token_price_usd": "0.0000213",
+        "base_token_price_native_currency": "0.000000345",
+        "quote_token_price_usd": "61.64",
+        "quote_token_price_native_currency": "1.0",
+        "address": "Pool1111111111111111111111111111111111111",
+        "name": "THIN / SOL",
+        "pool_created_at": "2026-11-01T08:30:00Z",
+        "fdv_usd": "21300",
+        "market_cap_usd": null,
+        "price_change_percentage": { "m5": "0", "h1": "-1.2", "h6": "3.4", "h24": "-8.1" },
+        "transactions": { "h24": { "buys": 41, "sells": 37, "buyers": 20, "sellers": 19 } },
+        "volume_usd": { "m5": "0.0", "h1": "120.5", "h6": "902.1", "h24": "4310.77" },
+        "reserve_in_usd": "25480.12",
+        "base_token_liquidity_usd": "12790.02",
+        "quote_token_liquidity_usd": "12690.10"
+      },
+      "relationships": {
+        "base_token": { "data": { "id": "solana_Thin111111111111111111111111111111111111111", "type": "token" } },
+        "quote_token": { "data": { "id": "solana_So11111111111111111111111111111111111111112", "type": "token" } },
+        "dex": { "data": { "id": "raydium", "type": "dex" } }
+      }
+    },
+    {
+      "id": "solana_Pool2222222222222222222222222222222222222",
+      "type": "pool",
+      "attributes": {
+        "base_token_price_usd": null,
+        "quote_token_price_usd": 1.0,
+        "address": "Pool2222222222222222222222222222222222222",
+        "name": "THIN / USDC",
+        "pool_created_at": null,
+        "fdv_usd": null,
+        "market_cap_usd": null,
+        "volume_usd": { "h24": null },
+        "reserve_in_usd": "0"
+      },
+      "relationships": {}
+    }
+  ]
+}

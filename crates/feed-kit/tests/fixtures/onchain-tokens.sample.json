@@ -1,0 +1,30 @@
+{
+  "data": [
+    {
+      "id": "solana_Thin111111111111111111111111111111111111111",
+      "type": "token",
+      "attributes": {
+        "address": "Thin111111111111111111111111111111111111111",
+        "name": "Thin Token",
+        "symbol": "THIN",
+        "decimals": 6,
+        "image_url": null,
+        "coingecko_coin_id": "thin-token",
+        "total_supply": "1000000000000000.0",
+        "price_usd": "0.0000213",
+        "fdv_usd": "21300",
+        "total_reserve_in_usd": "25480.12",
+        "volume_usd": { "h24": "4310.77" },
+        "market_cap_usd": null
+      },
+      "relationships": {
+        "top_pools": {
+          "data": [
+            { "id": "solana_Pool1111111111111111111111111111111111111", "type": "pool" },
+            { "id": "solana_Pool2222222222222222222222222222222222222", "type": "pool" }
+          ]
+        }
+      }
+    }
+  ]
+}

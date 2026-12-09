@@ -1,0 +1,16 @@
+{
+  "data": {
+    "id": "0a1b2c3d",
+    "type": "ohlcv_request_response",
+    "attributes": {
+      "ohlcv_list": [
+        [1796817600, 0.0000213, 0.0000219, 0.0000208, 0.0000211, 310.25],
+        [1796814000, 0.0000215, 0.0000216, 0.0000212, 0.0000213, 95.0]
+      ]
+    }
+  },
+  "meta": {
+    "base": { "address": "Thin111111111111111111111111111111111111111", "name": "Thin Token", "symbol": "THIN", "coingecko_coin_id": "thin-token" },
+    "quote": { "address": "So11111111111111111111111111111111111111112", "name": "Wrapped SOL", "symbol": "SOL", "coingecko_coin_id": "wrapped-solana" }
+  }
+}
