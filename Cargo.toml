@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/rollup-kit",
+    "crates/rollup-kit-test",
+    "crates/rollup-kit-test/mocks/dlp",
+    "crates/rollup-kit-test/mocks/magic",
 ]
 
 # Same release profile as Equinox, so SBF artifacts of shared dependencies

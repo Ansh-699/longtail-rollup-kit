@@ -1,0 +1,17 @@
+[package]
+name = "mock-dlp"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Test stand-in for the MagicBlock delegation program: accepts Delegate, and drives the undelegate callback"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rollup-kit = { path = "../../../rollup-kit" }
+pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }

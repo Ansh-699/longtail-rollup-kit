@@ -1,0 +1,637 @@
+//! LiteSVM harness for a program built on rollup-kit, lifted from the
+//! generic part of Equinox v2's `tests/common/mod.rs`.
+//!
+//! The harness loads the built `.so`, so tests run the real SBF program.
+//! Three ways to run it:
+//!
+//! * **local mode** (the program's validator is all zeros): no MagicBlock
+//!   call is made, so every instruction runs with nothing else loaded.
+//! * **the real delegation program** ([`Env::load_delegation_program`]),
+//!   when its binary is at hand: delegate-on-create runs against it.
+//! * **mocks** ([`Env::load_mock_delegation_program`],
+//!   [`Env::load_mock_magic_program`]): stand-ins that let the commit,
+//!   ephemeral-account and undelegate-callback code paths execute. They
+//!   prove the CPIs are well formed, not what a rollup does with them.
+//!
+//! LiteSVM is one ledger, so the test plays both layers:
+//! [`Env::enter_rollup`] shows delegated accounts the way the rollup does
+//! (owned by the program), [`Env::leave_rollup`] the way mainnet does
+//! (owned by the delegation program).
+
+use std::path::{Path, PathBuf};
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+pub use litesvm::{self, types::TransactionMetadata, LiteSVM};
+use magic::args::{BaseActionArgs, CommitTypeArgs, MagicIntentBundleArgs, UndelegateTypeArgs};
+pub use magic::instruction::MagicBlockInstruction;
+pub use magicblock_magic_program_api as magic;
+use rollup_kit::{account::Layout, magicblock, pinocchio::error::ProgramError};
+use solana_account::Account;
+pub use solana_address::Address;
+use solana_clock::Clock;
+pub use solana_instruction::{account_meta::AccountMeta, Instruction};
+pub use solana_keypair::Keypair;
+use solana_message::Message;
+use solana_program_pack::Pack;
+pub use solana_signer::Signer;
+use solana_transaction::Transaction;
+pub use spl_token_interface;
+use spl_token_interface::{
+    instruction as token_ix,
+    state::{Account as TokenAccount, Mint},
+};
+
+pub const SYSTEM: Address = Address::new_from_array([0; 32]);
+pub const TOKEN_PROGRAM: Address = spl_token_interface::ID;
+/// `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`.
+pub const ATA_PROGRAM: Address = Address::new_from_array([
+    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
+    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
+]);
+pub const DELEGATION_PROGRAM: Address = magicblock::DELEGATION_PROGRAM_ID;
+pub const MAGIC_PROGRAM: Address = magicblock::MAGIC_PROGRAM_ID;
+pub const MAGIC_CONTEXT: Address = magicblock::MAGIC_CONTEXT_ID;
+pub const MAGIC_VAULT: Address = magicblock::EPHEMERAL_VAULT_ID;
+/// The clock every `Env` starts at.
+pub const START: i64 = 1_000_000;
+
+const MOCK_MAGIC_SO: &[u8] = include_bytes!("../fixtures/mock_magic.so");
+const MOCK_DLP_SO: &[u8] = include_bytes!("../fixtures/mock_dlp.so");
+/// rollup-kit's own `target/deploy`: a `dlp.so` dropped there serves every
+/// repository that depends on the kit by path.
+const KIT_DEPLOY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy");
+
+/// `$SBF_OUT_DIR/<name>.so` when the variable is set, else
+/// `<default_dir>/<name>.so`.
+pub fn so_path(default_dir: impl AsRef<Path>, name: &str) -> PathBuf {
+    std::env::var_os("SBF_OUT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_dir.as_ref().to_path_buf())
+        .join(format!("{name}.so"))
+}
+
+/// The built program `<name>.so`: in `$SBF_OUT_DIR`, else in `target/deploy`
+/// two directories above the calling crate (`programs/<name>` or
+/// `examples/<name>` of a repository that builds with
+/// `--sbf-out-dir target/deploy`).
+#[macro_export]
+macro_rules! program_so {
+    ($name:expr) => {
+        $crate::so_path(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy"),
+            $name,
+        )
+    };
+}
+
+/// The real delegation program binary: `$DLP_SO`, else `dlp.so` in
+/// `default_dir`, else in rollup-kit's `target/deploy`. It is too large to
+/// commit; with network access `solana program dump
+/// DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh target/deploy/dlp.so --url
+/// devnet` fetches it.
+pub fn dlp_so(default_dir: impl AsRef<Path>) -> Option<PathBuf> {
+    std::env::var_os("DLP_SO")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([
+            default_dir.as_ref().join("dlp.so"),
+            Path::new(KIT_DEPLOY_DIR).join("dlp.so"),
+        ])
+        .find(|path| path.exists())
+}
+
+pub fn w(address: Address) -> AccountMeta {
+    AccountMeta::new(address, false)
+}
+pub fn r(address: Address) -> AccountMeta {
+    AccountMeta::new_readonly(address, false)
+}
+pub fn ws(address: Address) -> AccountMeta {
+    AccountMeta::new(address, true)
+}
+pub fn rs(address: Address) -> AccountMeta {
+    AccountMeta::new_readonly(address, true)
+}
+
+/// Reads a `Layout` account from raw bytes (unaligned).
+pub fn read<T: Layout>(data: &[u8]) -> T {
+    assert!(data.len() >= size_of::<T>(), "account too short");
+    unsafe { std::ptr::read_unaligned(data.as_ptr() as *const T) }
+}
+
+/// The error as it appears in a failed transaction's debug text:
+/// `Custom(<code>)` for a program's own error, the variant name for a
+/// built-in `ProgramError`.
+pub fn code(error: impl Into<ProgramError>) -> String {
+    match error.into() {
+        ProgramError::Custom(code) => format!("Custom({code})"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Fails unless `result` is a refusal with exactly `error`.
+#[track_caller]
+pub fn assert_err(result: Result<TransactionMetadata, String>, error: impl Into<ProgramError>) {
+    let expected = code(error);
+    match result {
+        Ok(_) => panic!("expected {expected}, got success"),
+        Err(text) => {
+            // `send` formats failures as `<error> | <logs>`.
+            let failure = text.split(" | ").next().unwrap_or_default();
+            assert!(
+                failure.contains(&expected),
+                "expected {expected}, got {text}"
+            );
+        }
+    }
+}
+
+/// The accounts a creating instruction appends to delegate `account` of
+/// `program_id`: `[buffer (w), record (w), metadata (w), delegation_program,
+/// program]`.
+pub fn delegation_tail(program_id: &Address, account: &Address) -> Vec<AccountMeta> {
+    let dlp =
+        |tag: &[u8]| Address::find_program_address(&[tag, account.as_ref()], &DELEGATION_PROGRAM).0;
+    let buffer = Address::find_program_address(
+        &[magicblock::DELEGATE_BUFFER_TAG, account.as_ref()],
+        program_id,
+    )
+    .0;
+    vec![
+        w(buffer),
+        w(dlp(magicblock::DELEGATION_RECORD_TAG)),
+        w(dlp(magicblock::DELEGATION_METADATA_TAG)),
+        r(DELEGATION_PROGRAM),
+        r(*program_id),
+    ]
+}
+
+/// The accounts a committing instruction appends: `[magic_context (w),
+/// fee_vault (w), magic_program]`.
+pub fn commit_tail(validator: &[u8; 32]) -> Vec<AccountMeta> {
+    vec![
+        w(MAGIC_CONTEXT),
+        w(magicblock::fee_vault_address(validator)),
+        r(MAGIC_PROGRAM),
+    ]
+}
+
+/// One account as the mock Magic program saw it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallAccount {
+    pub address: Address,
+    pub owner: Address,
+    pub is_signer: bool,
+    pub is_writable: bool,
+}
+
+/// One CPI the mock Magic program received.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MagicCall {
+    pub data: Vec<u8>,
+    pub accounts: Vec<CallAccount>,
+}
+
+impl MagicCall {
+    /// The call as the official crate decodes it. Panics on bytes the Magic
+    /// program could not have decoded either.
+    pub fn instruction(&self) -> MagicBlockInstruction {
+        bincode::deserialize(&self.data).expect("not a MagicBlockInstruction")
+    }
+
+    /// The intent bundle of a `ScheduleIntentBundle` call.
+    pub fn bundle(&self) -> MagicIntentBundleArgs {
+        match self.instruction() {
+            MagicBlockInstruction::ScheduleIntentBundle(bundle) => bundle,
+            other => panic!("not a ScheduleIntentBundle: {other:?}"),
+        }
+    }
+
+    fn resolve(&self, indices: &[u8]) -> Vec<Address> {
+        indices
+            .iter()
+            .map(|&index| self.accounts[index as usize].address)
+            .collect()
+    }
+
+    /// Accounts the bundle commits and keeps delegated.
+    pub fn committed(&self) -> Vec<Address> {
+        let bundle = self.bundle();
+        let kept = [&bundle.commit, &bundle.commit_finalize];
+        kept.into_iter()
+            .flatten()
+            .flat_map(|commit| self.resolve(commit.committed_accounts_indices()))
+            .collect()
+    }
+
+    /// Accounts the bundle commits and hands back to their program.
+    pub fn undelegated(&self) -> Vec<Address> {
+        let bundle = self.bundle();
+        let released = [
+            &bundle.commit_and_undelegate,
+            &bundle.commit_finalize_and_undelegate,
+        ];
+        released
+            .into_iter()
+            .flatten()
+            .flat_map(|args| self.resolve(args.committed_accounts_indices()))
+            .collect()
+    }
+
+    /// The bundle's post-commit actions as mainnet instructions, in order,
+    /// exactly as scheduled: no account signs.
+    pub fn actions(&self) -> Vec<Instruction> {
+        let bundle = self.bundle();
+        let of_commit = |commit: &CommitTypeArgs| match commit {
+            CommitTypeArgs::WithBaseActions { base_actions, .. } => base_actions.clone(),
+            CommitTypeArgs::Standalone(_) => vec![],
+        };
+        let mut actions: Vec<BaseActionArgs> = vec![];
+        for commit in [&bundle.commit, &bundle.commit_finalize]
+            .into_iter()
+            .flatten()
+        {
+            actions.extend(of_commit(commit));
+        }
+        let released = [
+            &bundle.commit_and_undelegate,
+            &bundle.commit_finalize_and_undelegate,
+        ];
+        for args in released.into_iter().flatten() {
+            actions.extend(of_commit(&args.commit_type));
+            if let UndelegateTypeArgs::WithBaseActions { base_actions } = &args.undelegate_type {
+                actions.extend(base_actions.clone());
+            }
+        }
+        actions.extend(bundle.standalone_actions.clone());
+        actions
+            .into_iter()
+            .map(|action| Instruction {
+                program_id: Address::new_from_array(action.destination_program.to_bytes()),
+                accounts: action
+                    .accounts
+                    .iter()
+                    .map(|meta| AccountMeta {
+                        pubkey: Address::new_from_array(meta.pubkey.to_bytes()),
+                        is_signer: false,
+                        is_writable: meta.is_writable,
+                    })
+                    .collect(),
+                data: action.args.data,
+            })
+            .collect()
+    }
+}
+
+/// Every CPI the mock Magic program received in a transaction, in order.
+pub fn magic_calls(meta: &TransactionMetadata) -> Vec<MagicCall> {
+    let magic = MAGIC_PROGRAM.to_string();
+    let mut stack: Vec<&str> = vec![];
+    let mut calls = vec![];
+    for line in &meta.logs {
+        let Some(rest) = line.strip_prefix("Program ") else {
+            continue;
+        };
+        if let Some(fields) = rest.strip_prefix("data: ") {
+            if stack.last() != Some(&magic.as_str()) {
+                continue;
+            }
+            let mut fields = fields
+                .split(' ')
+                .map(|field| BASE64.decode(field).expect("base64 log field"));
+            let data = fields.next().expect("instruction data");
+            let records = fields.next().unwrap_or_default();
+            let accounts = records
+                .as_chunks::<66>()
+                .0
+                .iter()
+                .map(|record| CallAccount {
+                    address: Address::new_from_array(record[..32].try_into().unwrap()),
+                    owner: Address::new_from_array(record[32..64].try_into().unwrap()),
+                    is_signer: record[64] == 1,
+                    is_writable: record[65] == 1,
+                })
+                .collect();
+            calls.push(MagicCall { data, accounts });
+        } else if let Some((program, _)) = rest.split_once(" invoke [") {
+            stack.push(program);
+        } else if rest.ends_with(" success") || rest.contains(" failed") {
+            stack.pop();
+        }
+    }
+    calls
+}
+
+pub struct Env {
+    pub svm: LiteSVM,
+    pub program_id: Address,
+    /// Funded with 1,000 SOL. The mint authority of [`Env::create_mint`],
+    /// and the fee payer of [`Env::send_payer`].
+    pub payer: Keypair,
+    pub now: i64,
+    /// Every instruction sent to the program under test, for client
+    /// fixtures.
+    pub sent: Vec<Instruction>,
+    so_dir: PathBuf,
+}
+
+impl Env {
+    /// Loads the built program at `so` as `program_id` and sets the clock to
+    /// [`START`]. Use [`program_so!`] for the path.
+    pub fn new(program_id: Address, so: impl AsRef<Path>) -> Self {
+        let so = so.as_ref();
+        let mut svm = LiteSVM::new();
+        svm.add_program_from_file(program_id, so)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "cannot load {}: {error:?}. Build it first: cargo build-sbf --manifest-path \
+                 <program>/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
+                    so.display()
+                )
+            });
+        let payer = Keypair::new_from_array([1; 32]);
+        svm.airdrop(&payer.pubkey(), 1_000_000_000_000).unwrap();
+        let mut env = Self {
+            svm,
+            program_id,
+            payer,
+            now: START,
+            sent: vec![],
+            so_dir: so.parent().map(Path::to_path_buf).unwrap_or_default(),
+        };
+        env.set_time(START);
+        env
+    }
+
+    /// Loads another program (a mock swap venue, a second product).
+    pub fn add_program(&mut self, program_id: Address, so: impl AsRef<Path>) {
+        let so = so.as_ref();
+        self.svm
+            .add_program_from_file(program_id, so)
+            .unwrap_or_else(|error| panic!("cannot load {}: {error:?}", so.display()));
+    }
+
+    /// Loads the real delegation program from [`dlp_so`]. Returns false
+    /// when no binary is found: print a notice and skip the test.
+    pub fn load_delegation_program(&mut self) -> bool {
+        let Some(path) = dlp_so(&self.so_dir) else {
+            return false;
+        };
+        self.add_program(DELEGATION_PROGRAM, path);
+        true
+    }
+
+    /// Loads the mock delegation program (`mocks/dlp`).
+    pub fn load_mock_delegation_program(&mut self) {
+        self.svm
+            .add_program(DELEGATION_PROGRAM, MOCK_DLP_SO)
+            .expect("load the mock delegation program");
+    }
+
+    /// Loads the mock Magic program (`mocks/magic`), so commits and
+    /// ephemeral-account calls execute. Read what it received with
+    /// [`magic_calls`].
+    pub fn load_mock_magic_program(&mut self) {
+        self.svm
+            .add_program(MAGIC_PROGRAM, MOCK_MAGIC_SO)
+            .expect("load the mock Magic program");
+    }
+
+    /// Prepares `address` for a `create_ephemeral` call against the mock
+    /// Magic program: a zeroed, rent-exempt account of `len` bytes that the
+    /// mock hands to the calling program. Call it before the instruction
+    /// that creates the ephemeral account. (The real Magic program creates
+    /// the account itself and charges the sponsor.)
+    pub fn stage_ephemeral(&mut self, address: Address, len: usize) {
+        assert!(!self.exists(&address), "{address} already exists");
+        self.install(address, vec![0; len], MAGIC_PROGRAM);
+    }
+
+    /// Airdrops 10 SOL to `keypair` and returns it.
+    pub fn funded(&mut self, keypair: Keypair) -> Keypair {
+        self.svm.airdrop(&keypair.pubkey(), 10_000_000_000).unwrap();
+        keypair
+    }
+
+    pub fn set_time(&mut self, now: i64) {
+        self.now = now;
+        let mut clock: Clock = self.svm.get_sysvar();
+        clock.unix_timestamp = now;
+        self.svm.set_sysvar(&clock);
+    }
+
+    /// Writes a rent-exempt account.
+    pub fn install(&mut self, address: Address, data: Vec<u8>, owner: Address) {
+        let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
+        self.svm
+            .set_account(
+                address,
+                Account {
+                    lamports,
+                    data,
+                    owner,
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )
+            .unwrap();
+    }
+
+    /// The account's data; empty when it does not exist.
+    pub fn data(&self, address: &Address) -> Vec<u8> {
+        self.svm
+            .get_account(address)
+            .map(|a| a.data)
+            .unwrap_or_default()
+    }
+
+    pub fn set_data(&mut self, address: Address, data: Vec<u8>) {
+        let mut account = self.svm.get_account(&address).expect("account exists");
+        account.data = data;
+        self.svm.set_account(address, account).unwrap();
+    }
+
+    pub fn set_owner(&mut self, address: Address, owner: Address) {
+        let mut account = self.svm.get_account(&address).expect("account exists");
+        account.owner = owner;
+        self.svm.set_account(address, account).unwrap();
+    }
+
+    pub fn owner(&self, address: &Address) -> Option<Address> {
+        self.svm.get_account(address).map(|a| a.owner)
+    }
+
+    pub fn lamports(&self, address: &Address) -> u64 {
+        self.svm.get_account(address).map_or(0, |a| a.lamports)
+    }
+
+    /// False for an account that was never created or has been closed.
+    pub fn exists(&self, address: &Address) -> bool {
+        self.lamports(address) > 0
+    }
+
+    pub fn get<T: Layout>(&self, address: &Address) -> T {
+        read(&self.data(address))
+    }
+
+    /// A PDA of the program under test.
+    pub fn pda(&self, seeds: &[&[u8]]) -> Address {
+        Address::find_program_address(seeds, &self.program_id).0
+    }
+
+    /// An instruction for the program under test.
+    pub fn ix(&self, data: Vec<u8>, accounts: Vec<AccountMeta>) -> Instruction {
+        Instruction {
+            program_id: self.program_id,
+            accounts,
+            data,
+        }
+    }
+
+    /// Sends one instruction; `signers[0]` pays the fee.
+    pub fn send(
+        &mut self,
+        instruction: Instruction,
+        signers: &[&Keypair],
+    ) -> Result<TransactionMetadata, String> {
+        self.send_all(&[instruction], signers)
+    }
+
+    /// Sends several instructions in one transaction; `signers[0]` pays.
+    /// A failure is `<transaction error> | <logs>`.
+    pub fn send_all(
+        &mut self,
+        instructions: &[Instruction],
+        signers: &[&Keypair],
+    ) -> Result<TransactionMetadata, String> {
+        self.svm.expire_blockhash();
+        self.sent.extend(
+            instructions
+                .iter()
+                .filter(|ix| ix.program_id == self.program_id)
+                .cloned(),
+        );
+        let message = Message::new(instructions, Some(&signers[0].pubkey()));
+        let tx = Transaction::new(signers, message, self.svm.latest_blockhash());
+        self.svm
+            .send_transaction(tx)
+            .map_err(|f| format!("{:?} | {}", f.err, f.meta.pretty_logs()))
+    }
+
+    /// Sends one instruction signed and paid by [`Env::payer`].
+    pub fn send_payer(&mut self, instruction: Instruction) -> Result<TransactionMetadata, String> {
+        let payer = self.payer.insecure_clone();
+        self.send(instruction, &[&payer])
+    }
+
+    /// Creates an SPL mint at `mint` with [`Env::payer`] as its authority.
+    pub fn create_mint(&mut self, mint: Address, decimals: u8) {
+        self.install(mint, vec![0; Mint::LEN], TOKEN_PROGRAM);
+        let authority = self.payer.pubkey();
+        let ix = token_ix::initialize_mint2(&TOKEN_PROGRAM, &mint, &authority, None, decimals);
+        self.send_payer(ix.unwrap()).expect("initialize the mint");
+    }
+
+    /// The owner's canonical associated token account.
+    pub fn ata(&self, owner: &Address, mint: &Address) -> Address {
+        Address::find_program_address(
+            &[owner.as_ref(), TOKEN_PROGRAM.as_ref(), mint.as_ref()],
+            &ATA_PROGRAM,
+        )
+        .0
+    }
+
+    /// Mints `amount` into the owner's associated token account, creating
+    /// the account first if needed, and returns its address.
+    pub fn mint_to(&mut self, mint: &Address, owner: &Address, amount: u64) -> Address {
+        let ata = self.ata(owner, mint);
+        if !self.exists(&ata) {
+            self.install(ata, vec![0; TokenAccount::LEN], TOKEN_PROGRAM);
+            let ix = token_ix::initialize_account3(&TOKEN_PROGRAM, &ata, mint, owner);
+            self.send_payer(ix.unwrap())
+                .expect("initialize the token account");
+        }
+        if amount > 0 {
+            let authority = self.payer.pubkey();
+            let ix = token_ix::mint_to(&TOKEN_PROGRAM, mint, &ata, &authority, &[], amount);
+            self.send_payer(ix.unwrap()).expect("mint");
+        }
+        ata
+    }
+
+    /// The balance of a token account; 0 when it does not exist.
+    pub fn token_balance(&self, address: &Address) -> u64 {
+        TokenAccount::unpack(&self.data(address)).map_or(0, |account| account.amount)
+    }
+
+    /// [`delegation_tail`] for an account of the program under test.
+    pub fn delegation_tail(&self, account: &Address) -> Vec<AccountMeta> {
+        delegation_tail(&self.program_id, account)
+    }
+
+    /// Held by the delegation program, as mainnet shows a delegated account.
+    pub fn is_delegated(&self, account: &Address) -> bool {
+        self.owner(account) == Some(DELEGATION_PROGRAM)
+    }
+
+    /// Shows delegated accounts the way the rollup does: under their owner
+    /// program, so rollup instructions can write them.
+    pub fn enter_rollup(&mut self, accounts: &[Address]) {
+        for account in accounts {
+            assert!(self.is_delegated(account), "{account} is not delegated");
+            self.set_owner(*account, self.program_id);
+        }
+    }
+
+    /// Back to the mainnet view: the delegation program holds the accounts,
+    /// with whatever the rollup last wrote (as after a commit).
+    pub fn leave_rollup(&mut self, accounts: &[Address]) {
+        for account in accounts {
+            self.set_owner(*account, DELEGATION_PROGRAM);
+        }
+    }
+
+    /// Sends each post-commit action of `call` as a mainnet transaction paid
+    /// by [`Env::payer`], the way the validator would after the commit.
+    /// Call [`Env::leave_rollup`] for the committed accounts first.
+    pub fn run_actions(&mut self, call: &MagicCall) -> Result<Vec<TransactionMetadata>, String> {
+        call.actions()
+            .into_iter()
+            .map(|action| self.send_payer(action))
+            .collect()
+    }
+
+    /// Has the mock delegation program undelegate `account` (seeds without
+    /// the bump): it calls the program's undelegate callback with the
+    /// account's current bytes, as the real program does after a
+    /// commit-and-undelegate lands.
+    pub fn mock_undelegate(
+        &mut self,
+        account: &Address,
+        seeds: &[&[u8]],
+    ) -> Result<TransactionMetadata, String> {
+        let buffer = Address::find_program_address(
+            &[magicblock::UNDELEGATE_BUFFER_TAG, account.as_ref()],
+            &DELEGATION_PROGRAM,
+        )
+        .0;
+        let mut data = u64::MAX.to_le_bytes().to_vec();
+        data.extend_from_slice(&(seeds.len() as u32).to_le_bytes());
+        for seed in seeds {
+            data.extend_from_slice(&(seed.len() as u32).to_le_bytes());
+            data.extend_from_slice(seed);
+        }
+        let payer = self.payer.pubkey();
+        self.send_payer(Instruction {
+            program_id: DELEGATION_PROGRAM,
+            accounts: vec![
+                w(*account),
+                w(buffer),
+                ws(payer),
+                r(self.program_id),
+                r(SYSTEM),
+            ],
+            data,
+        })
+    }
+}
