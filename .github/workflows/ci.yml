@@ -1,0 +1,71 @@
+name: rollup-kit
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+# Written for the pinned toolchain in toolchain/runtime.env. This workflow
+# has not run yet: the repository has no remote.
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+
+      - name: Install the pinned Agave toolchain
+        run: |
+          source toolchain/runtime.env
+          sh -c "$(curl --fail --location --proto '=https' --tlsv1.2 "https://release.anza.xyz/v${AGAVE_VERSION}/install")"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+          version="$(cargo-build-sbf --version)"
+          echo "$version"
+          case "$version" in *"$EXPECTED_CARGO_BUILD_SBF"*) ;; *) echo "cargo-build-sbf is not $EXPECTED_CARGO_BUILD_SBF" >&2; exit 1 ;; esac
+          case "$version" in *"$EXPECTED_PLATFORM_TOOLS"*) ;; *) echo "platform-tools is not $EXPECTED_PLATFORM_TOOLS" >&2; exit 1 ;; esac
+
+      - name: Secret scan
+        run: bash scripts/secret-scan.sh
+
+      - name: Format and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --features counter/runtime-tests,sealed/runtime-tests -- -D warnings
+
+      - name: Host tests (encodings byte-checked against the official crates)
+        run: |
+          cargo test -p rollup-kit
+          cargo test -p rollup-kit --features per
+          cargo test -p rollup-kit-test
+          cargo test -p feed-kit
+
+      - name: Build the examples for SBF
+        run: |
+          cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+          cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+
+      # The real delegation program is not fetched here, so the two tests
+      # that need it print a notice and pass; the mock runs the same checks.
+      - name: LiteSVM tests against the built programs
+        run: |
+          cargo test -p counter --features runtime-tests
+          cargo test -p sealed --features runtime-tests
+
+  typescript:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build

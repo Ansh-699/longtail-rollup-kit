@@ -15,11 +15,15 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./scripts": "./scripts/lib.mjs"
+    "./scripts": {
+      "types": "./scripts/lib.d.mts",
+      "default": "./scripts/lib.mjs"
+    }
   },
   "files": [
     "dist",
-    "scripts/lib.mjs"
+    "scripts/lib.mjs",
+    "scripts/lib.d.mts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

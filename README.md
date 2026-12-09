@@ -1,0 +1,303 @@
+# rollup-kit
+
+Shared plumbing for Solana programs that keep their state in a MagicBlock ephemeral rollup: a Pinocchio program, a Rust service that feeds it CoinGecko data, and a TypeScript client. It is extracted from Equinox v2, where the on-chain part runs on devnet today. Program state, opcodes, seeds, maths and UI stay in each product; this repository holds only what they would otherwise copy.
+
+| Unit | Path | What it gives |
+| --- | --- | --- |
+| `rollup-kit` | `crates/rollup-kit` | On-chain, `no_std`, no allocator. Account layouts with checked loads, an instruction reader, hand-encoded MagicBlock calls, session keys, a reference value slot. Feature `per`: the official crate's private rollup, crank, VRF and token calls. |
+| `rollup-kit-test` | `crates/rollup-kit-test` | LiteSVM harness that loads the built `.so`, with stand-ins for the programs LiteSVM does not have. |
+| `feed-kit` | `crates/feed-kit` | Off-chain. CoinGecko client with a call budget, the reporter loop, a status endpoint, Solana signing and RPC without the SDK. |
+| `rollup-kit-web` | `ts/` (package root) | TypeScript. Transactions, account decoding, session keys, signer adapters. |
+| `counter` | `examples/counter` | The smallest program that uses every part of the kit. Copy its shape. |
+| `sealed` | `examples/sealed` | Spike program for the private rollup through the `per` feature. |
+
+## What is verified and what is not
+
+Verified here means a command in this README ran and passed on 9 Dec 2026. Nothing has touched devnet or mainnet: there were no keys.
+
+| Claim | How it was checked |
+| --- | --- |
+| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 14 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
+| The counter builds for SBF and every instruction runs, refusals included | `cargo test -p counter --features runtime-tests`: 24 local-mode tests on the built `.so` |
+| Delegate-on-create works against the real delegation program | 3 of the 13 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
+| Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
+| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 9 tests against recorders |
+| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
+| The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
+| The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant |
+
+Not verified, because it needs devnet, a key or a device:
+
+* Everything the real Magic program does with a scheduled intent: that a commit lands, that an action runs, in what order, what it costs, what happens when the action fails. The mocks only record what was sent.
+* The undelegate callback as the real delegation program calls it. The mock calls it the same way (PDA-signed buffer, closed account), written from the callback's own checks.
+* Ephemeral accounts in a real rollup: the rent formula `(len + 60) * 32`, the 10,240 byte ceiling, whether they survive a restart.
+* Every private-rollup behaviour: that a sealed account cannot be read, that a non-member's transaction can still drive the program, the Hydra crank firing, the VRF callback, ephemeral token accounts. `examples/sealed` shows only that the calls are well formed.
+* feed-kit against CoinGecko's onchain endpoints (they need a key; their decoders have only seen hand-written samples), the reporter against a live rollup, and the top-up transfer on a cluster.
+* The Mobile Wallet Adapter signer on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
+* `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
+* A deployable program id: the examples build with a placeholder nobody holds a key for.
+
+### The mocks
+
+LiteSVM is one ledger with no rollup, no Magic program and no delegation program. `rollup-kit-test` embeds two small programs so that rollup-mode code executes at all. They are not the real programs.
+
+* **Mock Magic program** (`mocks/magic`, loaded at the Magic program's address): logs every call with its data and each account's address, owner, signer and writable flags. Tests decode the log with the official crate and compare. For `CreateEphemeralAccount` it hands over an account the test staged with `Env::stage_ephemeral`. Loaded at any other address (`Env::load_recorder`) it only records.
+* **Mock delegation program** (`mocks/dlp`): accepts `Delegate` in the real wire format after checking signers, seeds and the buffer address, and has one test-only instruction that calls the owner program's undelegate callback.
+
+The test plays both layers of one ledger: `Env::enter_rollup` shows delegated accounts the way the rollup does (owned by the program), `Env::leave_rollup` the way mainnet does (owned by the delegation program), and `Env::run_actions` sends a scheduled action as a mainnet transaction.
+
+The mocks caught one real bug while this was written: an instruction that called the Magic program without carrying its account. The byte encoding was right and the transaction would still have failed on devnet.
+
+## Setup
+
+```sh
+export CARGO_TARGET_DIR=<shared target directory>   # optional: one directory for every repository that uses the kit
+export CARGO_INCREMENTAL=0
+export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+
+# Programs (same command shape as Equinox)
+cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+
+# Tests
+cargo test -p rollup-kit                              # 8 unit + 14 encoding
+cargo test -p rollup-kit-test                         # 7, the harness on itself
+cargo test -p counter --features runtime-tests        # 24 local + 13 rollup + 1 fixtures; needs counter.so
+cargo test -p sealed --features runtime-tests         # 9; needs sealed.so
+cargo test -p feed-kit                                # 32 unit + 12 client
+
+pnpm install        # also builds dist/ (prepare)
+pnpm test           # 26
+pnpm typecheck
+bash scripts/secret-scan.sh
+```
+
+`cargo build-sbf` writes a program keypair next to each `.so` in `target/deploy`. That directory is gitignored and nothing reads those files: the examples take their id from `build.rs`.
+
+The delegation program binary is not committed. The harness looks for it in `$DLP_SO`, then `target/deploy/dlp.so` of the repository under test, then `target/deploy/dlp.so` of this repository. With network access: `solana program dump DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh target/deploy/dlp.so --url devnet`.
+
+After changing anything under `crates/rollup-kit-test/mocks`, run `bash scripts/build-mocks.sh`: the harness embeds the committed binaries in `crates/rollup-kit-test/fixtures`. After changing a layout, an error or an instruction the fixtures cover, run `pnpm generate:fixtures`.
+
+Toolchain: `toolchain/runtime.env` holds Equinox's pins and what was actually installed. Everything above ran with cargo-build-sbf 4.5.0 and platform-tools v1.57; the examples were also built with Equinox's platform-tools v1.54 (`--tools-version v1.54`) and passed the same LiteSVM suites.
+
+## Using the kit from a product repository
+
+```toml
+# programs/<product>/Cargo.toml
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+bpf-entrypoint = []
+runtime-tests = []
+
+[dependencies]
+rollup-kit = { path = "../../../rollup-kit/crates/rollup-kit" }
+pinocchio = { version = "=0.11.2", default-features = false, features = ["cpi"] }
+pinocchio-system = { version = "=0.6.1", default-features = false }
+pinocchio-token = { version = "=0.7.0", default-features = false }   # if the program moves tokens
+
+[dev-dependencies]
+rollup-kit-test = { path = "../../../rollup-kit/crates/rollup-kit-test" }
+
+# services/<product>d/Cargo.toml
+feed-kit = { path = "../../../rollup-kit/crates/feed-kit" }
+```
+
+Copy this repository's `Cargo.lock` into the product before the first build: the same resolved versions mean the shared target directory is reused instead of rebuilt. Set `[profile.dev] debug = 0` and `[profile.test] debug = 0` and nothing else in those profiles, for the same reason. Copy `examples/counter/build.rs` for the program id.
+
+```jsonc
+// package.json of a client or app
+"dependencies": { "rollup-kit-web": "file:../rollup-kit", "@solana/kit": "5.5.1" }
+```
+
+Use `file:`, not `link:`: a linked copy brings its own `@solana/kit` and the branded address types stop matching. `dist/` is built by `pnpm install` in this repository and is not committed.
+
+## Writing a program with the kit
+
+`examples/counter/src/lib.rs` is one file and shows all of this. The numbers are its test names in `examples/counter/tests`.
+
+**Entrypoint and dispatch.** The program owns the panic handler, the entrypoint (behind `bpf-entrypoint`, with `no_allocator!()`), its id and its opcodes. Route the undelegate callback before the opcode match:
+
+```rust
+if data.starts_with(&magicblock::EXTERNAL_UNDELEGATE_DISCRIMINATOR) {
+    return magicblock::external_undelegate(program_id, accounts, data);
+}
+let (&tag, rest) = data.split_first().ok_or(Error::InvalidInstruction)?;
+let data = &mut Reader(rest);
+```
+
+Keep opcodes below 196, the first byte of that discriminator.
+
+**Accounts.** A `repr(C)` struct that starts with `disc: [u8; 8], version: u8, bump: u8`, padded by hand, with `unsafe impl Layout` and a compile-time size assertion. Create with `create_pda` then `init_header`; read with `load` and write with `load_mut`, which check owner, type, version, length and the PDA on every use.
+
+**Local mode.** One field picks the mode, as Equinox's `Exchange.validator` does: all zeros means no MagicBlock call is made, so LiteSVM runs every instruction. Every check runs in both modes; only the CPIs sit behind `if config.rollup()`.
+
+**Delegate on create.** The creating instruction takes a delegation tail and calls `magicblock::delegate` with the account's seeds. Mainnet-only accounts (config, receipts, outcomes, sessions) are never delegated.
+
+**Commit with an action.** `Settle` in the counter: change state, then `Commit::parse(rest, payer, &validator)?.commit_with_action(account, &payer_signer, program_id, &[opcode::RECORD], &[(address, writable), ...])`. The action is not atomic with the commit, so its target is permissionless, idempotent and reads only committed state (`load(..., true)` accepts the delegation program as owner): anyone can send it again.
+
+**Session keys.** `session::open` and `session::close` are whole instruction handlers. An instruction that accepts a session reads the owner from the account and calls `session::authorize(program_id, signer, &owner, rest.first(), ACTION)`. An instruction that must not accept one derives the account from the signer instead, so a session key simply has no account there.
+
+**A reference value.** Embed `reference::Slot` in a board account and call `slot.post(value, confidence, publish_time, now()?, &Caps::DEFAULT)` from the reporter's instruction; consumers check `slot.is_fresh(now, max_age)`. In rollup mode the board is an ephemeral account (`magicblock::create_ephemeral`), in local mode an ordinary one.
+
+**Tests.** `tests/common/mod.rs` wraps `rollup_kit_test::Env` with one method per instruction that appends the tails when a validator is set. `runtime_local.rs` runs everything in local mode; `runtime_rollup.rs` loads a delegation program and the mock Magic program; `abi_fixtures.rs` writes the client fixtures.
+
+Rules that are easy to get wrong:
+
+* **An instruction must carry the account of every program it calls**, even though a CPI's own account list does not name it. The commit tail carries the Magic program, the delegation tail the delegation program; creating or closing an ephemeral account needs `magic_program` passed in, which is why those functions take it.
+* A delegated account has at most 4 seeds of at most 32 bytes (without the bump). `encode_seeds` refuses more, because the undelegate callback could not take the account back.
+* An account that is created by CPI and written in the same instruction, or delegated, is at most 10,240 bytes.
+* The kit's errors are `0x6B00..=0x6BFF`. Keep the program's own outside that range.
+* The first 25 commits of an account are free, then each costs a fee from the payer: commit on outcomes, not on a timer.
+* A reference value in a few atoms cannot move, since the cap is in bps of an integer. Pick a scale that keeps values large.
+
+## API
+
+### rollup-kit
+
+`pinocchio` and `pinocchio_system` are re-exported. `seeds!(a, b, &bump)` builds the `[Seed; N]` of a PDA signer.
+
+`Error` (`repr(u32)`, converts to `ProgramError::Custom`): `InvalidInstruction 0x6B00`, `InvalidAccount`, `AlreadyInitialized`, `ArithmeticOverflow`, `Unauthorized`, `MagicBlockInvalidAccount`, `InvalidValue`, `ConfidenceTooWide`, `StalePost`, `MoveTooLarge 0x6B09`.
+
+**`account`**
+
+| Item | |
+| --- | --- |
+| `unsafe trait Layout { const DISC: [u8; 8]; const VERSION: u8 = 1; const LEN: usize = size_of::<Self>(); }` | Override `LEN` for an account with a tail after the header struct |
+| `bytes(view) -> &[u8]`, `bytes_mut(view) -> &mut [u8]` | Raw data; the caller has checked the accounts are distinct |
+| `cast::<T>(data) -> Result<&T>`, `cast_mut` | Checks length, discriminator, version, alignment |
+| `check_pda(view, &seeds, program_id)` | Against the bump stored at byte 9 |
+| `load::<T, N>(view, &seeds, program_id, delegated_ok) -> Result<&T>` | Owner, type, PDA. `delegated_ok` also accepts the mainnet copy of a delegated account |
+| `load_mut::<T, N>(view, &seeds, program_id) -> Result<&mut T>` | Also requires writable and owned by the program |
+| `create_pda(payer, account, space, owner, &[signer])` | Takes over a pre-funded address |
+| `init_header::<T>(data, bump) -> Result<&mut T>` | Refuses data that already has a discriminator |
+| `close_account(account, destination)`, `now() -> Result<i64>` | |
+
+**`reader`**: `Reader(&[u8])` with `u8`, `u16`, `u32`, `u64`, `i64`, `key`, `array::<N>`, `slice(len)`, `end()`. Every read fails with `InvalidInstruction` when the data runs out.
+
+**`magicblock`**
+
+| Item | |
+| --- | --- |
+| `DELEGATION_PROGRAM_ID`, `MAGIC_PROGRAM_ID`, `MAGIC_CONTEXT_ID`, `EPHEMERAL_VAULT_ID` | |
+| `DelegationTail::parse(accounts)` | `[buffer (w), record (w), metadata (w), delegation_program, this_program]`, `DelegationTail::LEN` = 5 |
+| `delegate(program_id, account, seeds, &account_signer, payer, system_program, &tail, &validator)` | `seeds` without the bump |
+| `Commit::parse(accounts, payer, &validator)` | `[magic_context (w), fee_vault (w), magic_program]`, `Commit::LEN` = 3. `payer` is the program's delegated fee payer |
+| `commit.commit(account, &payer_signer)`, `commit.commit_payer(&payer_signer)` | |
+| `commit.commit_and_undelegate(first, Option<second>, &payer_signer)` | One or two accounts |
+| `commit.commit_with_action(account, &payer_signer, &destination, data, &[(&address, writable)])` | One action, at most 64 bytes of data (Equinox: 16) and 12 accounts, 120,000 compute units, paid from the escrow `["balance", payer, 255]` under the delegation program |
+| `create_ephemeral(sponsor, account, vault, magic_program, data_len, &signers)` | Sponsor and account both sign |
+| `close_ephemeral(sponsor, account, vault, magic_program, &sponsor_signer)` | |
+| `ephemeral_rent(len) -> u64` | `(len + 60) * 32`, what Equinox funds a sponsor with |
+| `external_undelegate(program_id, accounts, data)` | The callback; only the delegation program's PDA-signed buffer passes |
+| `fee_vault_address(&validator)`, `parse_seeds`, `encode_seeds`, `encode_delegate_data`, `encode_commit`, `encode_commit_and_undelegate`, `encode_commit_with_action`, `encode_create_ephemeral`, `encode_close_ephemeral` | The encoders the tests byte-check |
+
+**`session`**
+
+| Item | |
+| --- | --- |
+| `Session { actions: u8, owner, key, expires_at: i64 }` | 104 bytes, PDA `["session", owner, key]`, discriminator `RKSESSN_`, never delegated |
+| `open(program_id, accounts, data, allowed_actions, max_seconds)` | `[owner (s,w), session (w), system_program]`, data `key [32], expires_at i64, actions u8` |
+| `close(program_id, accounts)` | `[owner (s,w), session (w)]`; returns the rent |
+| `authorize(program_id, signer, &owner, Option<session>, action)` | Passes for the owner's own signature, or a live session of this owner for this signer that grants every bit of `action` |
+
+**`reference`**
+
+| Item | |
+| --- | --- |
+| `Slot { value: i64, confidence: u64, publish_time: i64, sequence: u64 }` | 32 bytes, embed it |
+| `Caps { max_confidence_bps, max_future_seconds, move_base_bps, move_bps_per_second, move_max_bps }` | `Caps::DEFAULT` is Equinox's: 1%, 2 s, 0.5% plus 0.1% a second, 10% at most |
+| `max_move_bps(elapsed_seconds, &caps)`, `check_post(&previous, value, confidence, publish_time, now, &caps) -> Result<(), Error>` | |
+| `slot.post(value, confidence, publish_time, now, &caps)`, `slot.is_fresh(now, max_age)` | |
+
+**`per`** (cargo feature `per`). Re-exports of the official `ephemeral-rollups-pinocchio` 0.18.2 as `per::sdk`, with `per::spl` and `per::vrf` as they are, and:
+
+| Item | |
+| --- | --- |
+| `acl::seal(account, permission, payer, vault, magic_program, permission_program, &signers)` | A private ephemeral permission with an empty member list |
+| `acl::set_members(..., private, &members, &signers)` | The same with up to 8 members |
+| `acl::{CreateEphemeralPermission, UpdateEphemeralPermission, CloseEphemeralPermission, Member, MemberFlags, permission_pda_from_permissioned_account, PERMISSION_PROGRAM_ID}` | Official types |
+| `crank::schedule(sponsor, crank, vault, magic_program, hydra_program, seed, authority, interval_slots, ScheduledIx, &signers)` | One instruction, forever, on an ephemeral Hydra crank |
+| `crank::{require_hydra_crank, crank_address, ScheduledIx, SchedMeta, HYDRA_EPHEMERAL_PROGRAM_ID}` | A scheduled instruction has no signers and proves its caller from the instructions sysvar |
+
+The feature turns on pinocchio's `alloc` and `account-resize` for the whole build. The official crate needs a global allocator to exist; `no_allocator!()` is enough for the calls above.
+
+### rollup-kit-test
+
+```rust
+let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../../target/deploy
+```
+
+| Item | |
+| --- | --- |
+| `env.svm`, `env.program_id`, `env.payer`, `env.now`, `env.sent` | `payer` holds 1,000 SOL; `sent` is every instruction sent to the program |
+| `send(ix, &[&signer, ..])`, `send_all(&[ix], signers)`, `send_payer(ix)` | `Result<TransactionMetadata, String>`; the first signer pays |
+| `ix(data, accounts)`, `pda(&seeds)`, `funded(keypair)`, `set_time(now)` | |
+| `install(address, data, owner)`, `data`, `set_data`, `set_owner`, `owner`, `lamports`, `exists`, `get::<T: Layout>` | |
+| `create_mint(mint, decimals)`, `mint_to(&mint, &owner, amount) -> ata`, `ata(&owner, &mint)`, `token_balance(&account)` | SPL Token, which LiteSVM bundles |
+| `add_program(id, path)`, `load_delegation_program() -> bool`, `load_mock_delegation_program()`, `load_mock_magic_program()`, `load_recorder(id)` | |
+| `delegation_tail(&account)`, `commit_tail(&validator)`, `is_delegated`, `enter_rollup(&[..])`, `leave_rollup(&[..])` | |
+| `stage_ephemeral(address, len)` | Before an instruction that creates an ephemeral account against the mock |
+| `magic_calls(&meta)`, `recorded_calls(&meta, &program)` -> `Vec<MagicCall>` | `call.data`, `call.accounts`, `call.instruction()`, `call.bundle()`, `call.committed()`, `call.undelegated()`, `call.actions()` |
+| `run_actions(&call)`, `mock_undelegate(&account, &seeds)` | |
+| `w`, `r`, `ws`, `rs`, `assert_err(result, error)`, `code(error)`, `read::<T>(bytes)`, `so_path`, `dlp_so` | `assert_err` takes a kit error, a program's own error or a built-in `ProgramError` |
+
+### feed-kit
+
+| Module | |
+| --- | --- |
+| `plan` | `Plan::from_env()` (`COINGECKO_PLAN`, `COINGECKO_API_KEY`), `with_base(url)`, `header()`, `redact(text)`. `Debug` hides the key |
+| `client` | `Client::new(plan, budget)`, `get::<T>(path, &query)`: 15 s timeout, three retries on 429, 5xx and network errors, backoff 1, 2, 4 s, `Retry-After` honoured. Typed: `simple_price`, `coins_markets`, `onchain_pools_multi`, `onchain_token_pools`, `onchain_tokens_multi`, `pool_ohlcv`. `unix_from_rfc3339` |
+| `budget` | `Budget::new(per_minute, monthly)` or `from_env(kind)` (`CG_PER_MINUTE`, `CG_MONTHLY_BUDGET`); `plan(&[Poll])` refuses at startup a polling plan over the month or the minute; `acquire()` spaces requests and fails once the month is spent; `status()` |
+| `cache` | `Cache::new(ttl)`: in memory, never longer than 24 hours |
+| `reference` | `Reading`, `index_target`, `next_price`, `allowed_move_bps`, `chain_confidence`, `landed`, `decide` |
+| `reporter` | `Reporter::new(chain_url, send_url, key, account, slot_offset, config)`, `step(&mut passes, &compute, &encode)`, `run(compute, encode)`, `status()`. `ReporterConfig::from_env(scale, caps)` reads `POST_WHEN_AGE_S`, `POST_WHEN_MOVED_BPS`, `SOURCE_MAX_AGE_S` |
+| `status` | `router(status_fn, last_landed_fn)`: `/status` and `/healthz`, which answers 503 after 30 s without a landed post; `serve(addr, router)` |
+| `solana`, `rpc`, `topup` | Lifted from the Equinox market maker: base58, PDAs, legacy transaction signing; JSON-RPC and the signature websocket; the delegated fee payer top-up |
+
+`compute` returns a `Reading { value, confidence, as_of, degraded, reasons }`; `encode` turns a `Post { value, confidence, publish_time }` into the product's own post instruction. The cargo feature `ws` is reserved for CoinGecko's WebSocket stream and is **not built**.
+
+### rollup-kit-web
+
+| Module | |
+| --- | --- |
+| `execute` | `buildTransaction(rpc, feePayer, instructions)`, `execute(rpc, wallet, instructions, { chain, explain, pollMs, resendEvery, timeoutMs })`, `SigningWallet`, `TxFailure` |
+| `accounts` | `fetchAccounts(rpc, keys)` (chunks of 100), `tryDecode`, `View`, `view(bytes, size, disc)`, `decodeSession`, `decodeSlot(bytes, offset)` |
+| `instructions` | `Data` (the mirror of `Reader`), `instruction`, `r`, `w`, `rs`, `ws`, `pda`, `addressBytes`, `delegationTail(account, program)`, `commitTail(validator?)`, `delegationPdas`, `feeVaultPda`, `actionEscrowPda`, `ataPda`, the program ids |
+| `session` | `createSession(program, owner, seconds)`, `sessionSigner`, `sessionPda`, `openSessionInstruction`, `closeSessionInstruction`, `sessionActive`, `actor` |
+| `signers` | `privySigner(signTransaction, wallet)`, `walletStandardSigner(wallet, account)`, `mobileWalletSigner({ transact, address, identity })`, `keyPairSigner`, `noSigner` |
+| `errors` | `KIT_ERRORS`, `programError(failure, table)` |
+| `rollup-kit-web/scripts` | `options`, `loadSigner`, `rpcFor`, `send` (a dry run unless `--send`), `accountBytes`, `banner` |
+
+No React and nothing program-specific. `@solana/kit` 5.5.1 is a peer dependency.
+
+## How Solana is used
+
+A program built on the kit keeps three kinds of account. Mainnet-only accounts hold configuration and outcomes. Delegated accounts are created on mainnet, handed to the delegation program in the same instruction, and written in the rollup; their state returns to mainnet only when the program schedules a commit. Ephemeral accounts exist only in the rollup. Sessions let a wallet sign once on mainnet and then act in the rollup without prompts, for the actions the program names.
+
+## How CoinGecko API is used
+
+`feed-kit` is the only code that talks to CoinGecko. It reads prices and market data over REST with the plan's key in a header, inside a per-minute and monthly call budget, and turns a reading into a reference value that a reporter posts into a rollup account.
+
+CoinGecko's terms forbid keeping API data beyond a 24 hour cache. The kit is built around that: responses live in memory only (`cache` cannot hold anything longer than 24 hours and nothing is written to disk), reference values belong in ephemeral rollup accounts, which are overwritten each tick and cannot be committed, and mainnet state should hold only what the product itself decided. A reporter that loses its source stops posting instead of restamping old data. Products show "Powered by CoinGecko" wherever the data appears.
+
+Two test fixtures were recorded from the keyless public API (`/simple/price` by Equinox, `/coins/markets` on 9 Dec 2026). The onchain endpoints answered 401 without a key, so their fixtures are hand-written samples and say so in their file names.
+
+## Layout
+
+```
+crates/rollup-kit/        src/{lib,account,reader,magicblock,session,reference,per}.rs  tests/encodings.rs
+crates/rollup-kit-test/   src/lib.rs  mocks/{magic,dlp}  fixtures/*.so
+crates/feed-kit/          src/{plan,client,budget,cache,reference,reporter,status,solana,rpc,topup}.rs  tests/
+ts/                       src/{execute,accounts,instructions,session,signers,errors}.ts  test/  fixtures/kit.json
+examples/counter/         src/lib.rs  tests/{common,runtime_local,runtime_rollup,abi_fixtures}
+examples/sealed/          src/lib.rs  tests/runtime.rs
+scripts/                  lib.mjs  secret-scan.sh  build-mocks.sh
+toolchain/runtime.env     .github/workflows/ci.yml  .env.example
+```
+
+## What the devnet spikes still have to show
+
+1. **Rollup kit** (`examples/counter` on `devnet-as`): `Init` and `Open` delegate; `Settle` commits and the `Record` action lands; `Release` undelegates and `Close` succeeds; the escrow funding an action needs; what a failed action leaves behind.
+2. **Sealed account** (`examples/sealed` on the private rollup): an outsider cannot read the sealed book; a non-member's `PlaceBid` still writes it; nothing reaches mainnet without a commit; the crank runs `Tick` unattended; `Draw` gets its callback; an ephemeral token account enters the rollup, moves and comes back. If the read or write checks fail, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.

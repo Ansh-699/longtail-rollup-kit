@@ -57,6 +57,9 @@ pub struct BudgetStatus {
 
 struct State {
     next_free: Instant,
+    // ponytail: the month's count lives in memory and restarts with the
+    // process. Persist it (a small file is not API data) if a service
+    // restarts often enough for that to matter.
     month_start: Option<Instant>,
     status: BudgetStatus,
 }

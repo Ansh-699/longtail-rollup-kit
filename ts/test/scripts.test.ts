@@ -1,7 +1,6 @@
 import { AccountRole, address, generateKeyPairSigner } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 
-// @ts-expect-error: the script helpers are plain JavaScript with no types.
 import { attach, banner, options, send } from "../../scripts/lib.mjs";
 
 const PROGRAM = address("8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX");
@@ -26,7 +25,7 @@ describe("script helpers", () => {
 
   it("is a dry run unless told to send: it prints and touches no RPC", async () => {
     const lines: string[] = [];
-    const rpc = new Proxy({}, { get: () => { throw new Error("a dry run must not call the RPC"); } });
+    const rpc = new Proxy({}, { get: () => { throw new Error("a dry run must not call the RPC"); } }) as never;
     const ix = { programAddress: PROGRAM, accounts: [{ address: PROGRAM, role: AccountRole.READONLY }], data: Uint8Array.of(1, 255) };
     const result = await send(options({}, [], {}), rpc, "Init", [ix], null, [], (line: string) => lines.push(line));
     expect(result).toBeNull();
@@ -47,9 +46,9 @@ describe("script helpers", () => {
         { address: PROGRAM, role: AccountRole.READONLY_SIGNER },
       ],
     };
-    const attached = attach(ix, [signer]);
-    expect(attached.accounts[0].signer).toBe(signer);
-    expect(attached.accounts[1].signer).toBeUndefined();
-    expect(attached.accounts[2].signer).toBeUndefined();
+    const accounts = (attach(ix, [signer]).accounts ?? []) as readonly { signer?: unknown }[];
+    expect(accounts[0].signer).toBe(signer);
+    expect(accounts[1].signer).toBeUndefined();
+    expect(accounts[2].signer).toBeUndefined();
   });
 });
