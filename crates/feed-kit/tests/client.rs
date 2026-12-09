@@ -8,8 +8,8 @@
 //! * `onchain-without-key-401-2026-12-09.json`: what the keyless public API
 //!   answered for an `/onchain/...` path on 9 Dec 2026.
 //! * `onchain-*.sample.json`: WRITTEN BY HAND from the documented response
-//!   shape. The onchain endpoints need a key, so no real onchain response
-//!   has been decoded yet.
+//!   shape, because the onchain endpoints need a key. The real responses
+//!   are decoded by the ignored tests in `tests/live.rs`.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
