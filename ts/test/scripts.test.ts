@@ -1,4 +1,9 @@
 import { AccountRole, address, generateKeyPairSigner, getCompiledTransactionMessageDecoder, getPublicKeyFromAddress, getTransactionDecoder, signatureBytes, verifySignature, type Address } from "@solana/kit";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { attach, banner, createMint, createTokenAccount, mintTo, options, send } from "../../scripts/lib.mjs";
@@ -124,5 +129,60 @@ describe("script helpers", () => {
     expect(account).toBe(await ataPda(payer.address, mint));
     expect(lines.filter((line) => line.startsWith("[dry-run]"))).toHaveLength(2);
     expect(lines.filter((line) => line.includes(`program ${TOKEN_PROGRAM_ID}`))).toHaveLength(2);
+  });
+});
+
+describe("secret scan", () => {
+  const script = fileURLToPath(new URL("../../scripts/secret-scan.sh", import.meta.url));
+  /** Runs the scan over a directory holding `files`; returns its exit code and output. */
+  function scan(files: Record<string, string>) {
+    const root = mkdtempSync(join(tmpdir(), "secret-scan-"));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(join(root, path, ".."), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      return { code: 0, out: execFileSync("bash", [script, root], { encoding: "utf8" }) };
+    } catch (error) {
+      const failed = error as { status: number; stdout: string };
+      return { code: failed.status, out: failed.stdout };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // The shape of a solana-keygen file, with no key in it.
+  const keypair = `[${new Array(64).fill(1).join(",")}]`;
+
+  it("passes a clean tree and skips node_modules at any depth", () => {
+    const clean = scan({
+      "src/main.ts": "export const x = 1;",
+      ".env.example": "COINGECKO_API_KEY=",
+      "node_modules/dep/id.json": keypair,
+      "app/node_modules/dep/test-keypair.json": keypair,
+      "workers/api/node_modules/@scope/dep/fixtures/.env": "KEY=1",
+      "target/deploy/program-keypair.json": keypair,
+      ".local-rollup/l1/validator-keypair.json": keypair,
+    });
+    expect(clean.out).toContain("secret-scan: OK");
+    expect(clean.code).toBe(0);
+  });
+
+  it("still finds a keypair, a key array, an API key and an env file outside them", () => {
+    for (const [path, content, says] of [
+      ["app/id.json", "[]", "keypair-format file"],
+      ["app/keys/deploy-keypair.json", "[]", "keypair-format file"],
+      ["app/src/config.ts", `export const KEY = ${keypair};`, "64-byte keypair array"],
+      ["services/x/src/main.rs", `const KEY: &str = "CG-${"a1B2".repeat(6)}";`, "API key literal"],
+      ["app/.env.local", "KEY=1", "environment file"],
+      // A directory that merely starts like one that is skipped.
+      ["node_modules_backup/id.json", "[]", "keypair-format file"],
+      ["app/target/id.json", "[]", "keypair-format file"],
+    ]) {
+      const found = scan({ [path]: content });
+      expect(found.code, path).toBe(1);
+      expect(found.out, path).toContain(says);
+      expect(found.out, path).not.toContain("1,1,1,1");
+      expect(found.out, path).not.toContain("a1B2a1B2");
+    }
   });
 });

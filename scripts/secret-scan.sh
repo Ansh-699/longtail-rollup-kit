@@ -14,12 +14,19 @@
 #
 # Exit 1 on any hit. Never prints the matched secret itself, only the file
 # and line.
+#
+# Skipped: node_modules at any depth (an app or a worker has its own), and
+# at the top level .git, target, dist, .keys and .local-rollup (the ledgers
+# of scripts/local-rollup.sh, which hold the validators' own throwaway
+# keys). All of them are gitignored.
+#
+#   scripts/secret-scan.sh [directory]     default: this repository
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "${1:-$(dirname "$0")/..}"
 
 status=0
-PRUNE=(-path ./node_modules -prune -o -path ./.git -prune -o -path ./target -prune -o -path ./dist -prune -o -path ./.keys -prune -o)
-EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys)
+PRUNE=(\( -name node_modules -o -path ./.git -o -path ./target -o -path ./dist -o -path ./.keys -o -path ./.local-rollup \) -prune -o)
+EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys --exclude-dir=.local-rollup)
 
 # 1. Keypair files. cargo build-sbf writes program keypairs into
 # target/deploy, which is gitignored and pruned above.
