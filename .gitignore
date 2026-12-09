@@ -9,3 +9,4 @@ dist/
 .keys/
 *keypair*.json
 id.json
+.local-rollup/

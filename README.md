@@ -13,7 +13,7 @@ Shared plumbing for Solana programs that keep their state in a MagicBlock epheme
 
 ## What is verified and what is not
 
-Verified here means a command in this README ran and passed on 9 Dec 2026. Nothing has touched devnet or mainnet: there were no keys.
+Verified here means a command in this README ran and passed on 9 Dec 2026. Nothing has touched devnet or mainnet.
 
 | Claim | How it was checked |
 | --- | --- |
@@ -22,17 +22,19 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | Delegate-on-create works against the real delegation program | 3 of the 13 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
 | The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
+| On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
+| feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
 | The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant |
 
 Not verified, because it needs devnet, a key or a device:
 
-* Everything the real Magic program does with a scheduled intent: that a commit lands, that an action runs, in what order, what it costs, what happens when the action fails. The mocks only record what was sent.
-* The undelegate callback as the real delegation program calls it. The mock calls it the same way (PDA-signed buffer, closed account), written from the callback's own checks.
-* Ephemeral accounts in a real rollup: the rent formula `(len + 60) * 32`, the 10,240 byte ceiling, whether they survive a restart.
+* On devnet or mainnet, anything at all. The local run uses MagicBlock's validator binaries, but fees, commit sponsorship, timing and the deployed program versions there can differ.
+* What a failed post-commit action leaves behind, and an action that needs more than its default budget.
+* Ephemeral accounts: the 10,240 byte ceiling and whether they survive a rollup restart.
 * Every private-rollup behaviour: that a sealed account cannot be read, that a non-member's transaction can still drive the program, the Hydra crank firing, the VRF callback, ephemeral token accounts. `examples/sealed` shows only that the calls are well formed.
-* feed-kit against CoinGecko's onchain endpoints (they need a key; their decoders have only seen hand-written samples), the reporter against a live rollup, and the top-up transfer on a cluster.
+* feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
 * The Mobile Wallet Adapter signer on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
 * `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
 * A deployable program id: the examples build with a placeholder nobody holds a key for.
@@ -293,11 +295,37 @@ crates/feed-kit/          src/{plan,client,budget,cache,reference,reporter,statu
 ts/                       src/{execute,accounts,instructions,session,signers,errors}.ts  test/  fixtures/kit.json
 examples/counter/         src/lib.rs  tests/{common,runtime_local,runtime_rollup,abi_fixtures}
 examples/sealed/          src/lib.rs  tests/runtime.rs
-scripts/                  lib.mjs  secret-scan.sh  build-mocks.sh
+scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  secret-scan.sh  build-mocks.sh
 toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 ```
 
-## What the devnet spikes still have to show
+## The rollup spikes
 
-1. **Rollup kit** (`examples/counter` on `devnet-as`): `Init` and `Open` delegate; `Settle` commits and the `Record` action lands; `Release` undelegates and `Close` succeeds; the escrow funding an action needs; what a failed action leaves behind.
-2. **Sealed account** (`examples/sealed` on the private rollup): an outsider cannot read the sealed book; a non-member's `PlaceBid` still writes it; nothing reaches mainnet without a commit; the crank runs `Tick` unattended; `Draw` gets its callback; an ephemeral token account enters the rollup, moves and comes back. If the read or write checks fail, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
+### Spike 1: the counter on a real rollup (passes locally)
+
+```sh
+ID=$(solana-keygen pubkey <a throwaway keypair>)
+COUNTER_PROGRAM_ID=$ID cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
+scripts/local-rollup.sh "$ID=<dir>/counter.so" -- \
+  node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --send
+```
+
+`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both. The rollup preallocates about 8 GB, so it wants 10 GB free on a real disk. On 9 Dec 2026 all 17 checks passed. What the run showed:
+
+| Fact | Measured locally |
+| --- | --- |
+| `Init` and `Open` delegate on create | the mainnet copies belong to the delegation program straight after; the rollup shows the counter as the program's on first read |
+| Ephemeral rent | exactly `(48 + 60) * 32 = 3456` lamports from the sponsor, returned in full on close; the board never exists on mainnet |
+| Rollup writes stay in the rollup | the mainnet copy is unchanged until a commit |
+| **A fee payer holding only its rent cannot commit** | `Settle` is refused with `InsufficientFundsForRent` and changes nothing. A program's delegated payer must be topped up before its first commit: `topUp` in the script, `feed_kit::topup` in a service |
+| Top-up of a delegated account from mainnet | in the rollup about 0.4 s after the mainnet transaction |
+| Commit with a post-commit action | commit on mainnet about 0.4 s after the rollup transaction, the action in the same moment, run exactly once; 6,000 lamports from the sponsor |
+| Commit and undelegate | the program owns the account on mainnet again after about 0.6 s; `Close` then succeeds |
+
+Local set-up the script does for itself and devnet does not need: it funds the ephemeral SPL program's shared rent pool, which a fresh validator starts empty.
+
+Still to show on devnet (`--validator <identity> --keypair <admin wallet>`, which spends SOL): the same 17 checks, the real commit fee after the sponsored commits run out, and what a failed action leaves behind.
+
+### Spike 2: the sealed account (not run)
+
+`examples/sealed` on the private rollup: an outsider cannot read the sealed book; a non-member's `PlaceBid` still writes it; nothing reaches mainnet without a commit; the crank runs `Tick` unattended; `Draw` gets its callback; an ephemeral token account enters the rollup, moves and comes back. If the read or write checks fail, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature. The local base validator preloads MagicBlock's permission and VRF programs (and `eHyd5…`, by its name the Hydra program), and the same npm package ships a query filtering service, a Hydra cranker and a VRF oracle (`mb-stack`), so much of this can probably be tried locally before devnet. That has not been attempted, and whether the local stack seals reads the way the TEE endpoint does is unknown.
