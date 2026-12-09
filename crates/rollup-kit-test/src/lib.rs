@@ -85,21 +85,89 @@ macro_rules! program_so {
     };
 }
 
-/// The real delegation program binary: `$DLP_SO`, else `dlp.so` in
-/// `default_dir`, else in rollup-kit's `target/deploy`. It is too large to
-/// commit; with network access `solana program dump
+/// The package of MagicBlock's local validators, which ships the programs a
+/// local base validator starts with, and the delegation program's file in it.
+const VALIDATOR_PACKAGE: &str = "@magicblock-labs/ephemeral-validator";
+const DLP_DUMP: &str = "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh.so";
+
+/// The real delegation program binary. First hit of:
+///
+/// 1. `$DLP_SO`;
+/// 2. `dlp.so` in `default_dir` (the calling repository's `target/deploy`);
+/// 3. `dlp.so` in rollup-kit's `target/deploy`;
+/// 4. the copy inside the globally installed
+///    `@magicblock-labs/ephemeral-validator` npm package
+///    (`~/.npm-global/lib/node_modules`, then `npm root -g`).
+///
+/// It is too large to commit. `npm i -g @magicblock-labs/ephemeral-validator`
+/// brings it, and with network access so does `solana program dump
 /// DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh target/deploy/dlp.so --url
-/// devnet` fetches it.
+/// devnet`.
 pub fn dlp_so(default_dir: impl AsRef<Path>) -> Option<PathBuf> {
-    std::env::var_os("DLP_SO")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .into_iter()
-        .chain([
+    locate_dlp(
+        std::env::var_os("DLP_SO").map(PathBuf::from),
+        &[
             default_dir.as_ref().join("dlp.so"),
             Path::new(KIT_DEPLOY_DIR).join("dlp.so"),
-        ])
+        ],
+    )
+    .or_else(npm_dlp_so)
+}
+
+/// Steps 1 to 3 of [`dlp_so`]: the first of `from_env` (unless empty) and
+/// `candidates` that exists.
+fn locate_dlp(from_env: Option<PathBuf>, candidates: &[PathBuf]) -> Option<PathBuf> {
+    from_env
+        .filter(|path| !path.as_os_str().is_empty())
+        .into_iter()
+        .chain(candidates.iter().cloned())
         .find(|path| path.exists())
+}
+
+/// The delegation program inside the validator package under `node_modules`
+/// (a global `node_modules` directory), wherever the package keeps it.
+pub fn dlp_in_node_modules(node_modules: impl AsRef<Path>) -> Option<PathBuf> {
+    find_file(&node_modules.as_ref().join(VALIDATOR_PACKAGE), DLP_DUMP, 4)
+}
+
+fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let here = dir.join(name);
+    if here.is_file() {
+        return Some(here);
+    }
+    // The package's own dependencies are not searched.
+    let mut below: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| depth > 0 && path.is_dir() && !path.ends_with("node_modules"))
+        .collect();
+    below.sort();
+    below.iter().find_map(|dir| find_file(dir, name, depth - 1))
+}
+
+/// Step 4 of [`dlp_so`], looked up once a process: `npm root -g` starts npm.
+fn npm_dlp_so() -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let home = std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".npm-global/lib/node_modules"));
+            home.and_then(dlp_in_node_modules).or_else(|| {
+                let npm = std::process::Command::new("npm")
+                    .args(["root", "-g"])
+                    .output()
+                    .ok()?;
+                dlp_in_node_modules(String::from_utf8(npm.stdout).ok()?.trim())
+            })
+        })
+        .clone()
+}
+
+/// True when `REQUIRE_REAL_DLP` is set to anything but `0` or nothing: a
+/// test run that must not pass without the real delegation program.
+pub fn require_real_dlp() -> bool {
+    std::env::var_os("REQUIRE_REAL_DLP").is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 pub fn w(address: Address) -> AccountMeta {
@@ -386,12 +454,22 @@ impl Env {
     }
 
     /// Loads the real delegation program from [`dlp_so`]. Returns false
-    /// when no binary is found: print a notice and skip the test.
+    /// when no binary is found: print a notice and skip the test. With
+    /// `REQUIRE_REAL_DLP=1` in the environment it panics instead, so a run
+    /// that is meant to exercise the real program cannot pass without it.
     pub fn load_delegation_program(&mut self) -> bool {
-        let Some(path) = dlp_so(&self.so_dir) else {
-            return false;
-        };
-        self.add_program(DELEGATION_PROGRAM, path);
+        self.load_real_dlp(dlp_so(&self.so_dir), require_real_dlp())
+    }
+
+    fn load_real_dlp(&mut self, found: Option<PathBuf>, required: bool) -> bool {
+        match found {
+            Some(path) => self.add_program(DELEGATION_PROGRAM, path),
+            None if required => panic!(
+                "REQUIRE_REAL_DLP is set and no delegation program binary was found: set DLP_SO, \
+                 put dlp.so in target/deploy, or npm i -g {VALIDATOR_PACKAGE}"
+            ),
+            None => return false,
+        }
         true
     }
 
@@ -841,10 +919,122 @@ mod tests {
             dlp_so("/nowhere"),
             Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
         );
+        // A path that does not exist falls through to the kit's own
+        // directory, then to the validator package.
         std::env::set_var("DLP_SO", "/nowhere/dlp.so");
         let fallback = Path::new(KIT_DEPLOY_DIR).join("dlp.so");
-        assert_eq!(dlp_so("/nowhere"), fallback.exists().then_some(fallback));
+        assert_eq!(
+            dlp_so("/nowhere"),
+            fallback.exists().then_some(fallback).or_else(npm_dlp_so)
+        );
         std::env::remove_var("DLP_SO");
+    }
+
+    /// A fresh directory under the system's temporary one.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rollup-kit-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_delegation_program_is_searched_for_in_order() {
+        let dir = scratch("order");
+        let (from_env, here, kit) = (dir.join("env.so"), dir.join("here.so"), dir.join("kit.so"));
+        let candidates = [here.clone(), kit.clone()];
+        let find = |from_env: Option<&PathBuf>| locate_dlp(from_env.cloned(), &candidates);
+        assert_eq!(find(Some(&from_env)), None, "nothing exists yet");
+
+        std::fs::write(&kit, b"kit").unwrap();
+        assert_eq!(find(Some(&from_env)), Some(kit.clone()));
+        std::fs::write(&here, b"here").unwrap();
+        assert_eq!(
+            find(Some(&from_env)),
+            Some(here.clone()),
+            "the caller's own first"
+        );
+        assert_eq!(
+            find(Some(&PathBuf::new())),
+            Some(here.clone()),
+            "empty is unset"
+        );
+        assert_eq!(find(None), Some(here));
+        std::fs::write(&from_env, b"env").unwrap();
+        assert_eq!(find(Some(&from_env)), Some(from_env), "the variable wins");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_validator_package_is_searched_for_the_delegation_program() {
+        let root = scratch("npm");
+        assert_eq!(dlp_in_node_modules(&root), None, "no package");
+        let package = root.join(VALIDATOR_PACKAGE);
+        // Version 2.0.3 keeps it in bin/local-dumps; a few levels of the
+        // package are searched, in case another version moves it.
+        let dumps = package.join("bin/local-dumps");
+        std::fs::create_dir_all(&dumps).unwrap();
+        std::fs::write(dumps.join("other.so"), b"x").unwrap();
+        assert_eq!(dlp_in_node_modules(&root), None, "package without the file");
+        std::fs::write(dumps.join(DLP_DUMP), b"x").unwrap();
+        assert_eq!(dlp_in_node_modules(&root), Some(dumps.join(DLP_DUMP)));
+        // The same file name in another package does not count.
+        let stray = root.join("@other/package");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(stray.join(DLP_DUMP), b"x").unwrap();
+        std::fs::remove_dir_all(&package).unwrap();
+        assert_eq!(dlp_in_node_modules(&root), None);
+        // Too deep to be the package's own file, or in a dependency.
+        for elsewhere in ["a/b/c/d/e", "node_modules/dep"] {
+            let elsewhere = package.join(elsewhere);
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::write(elsewhere.join(DLP_DUMP), b"x").unwrap();
+        }
+        assert_eq!(dlp_in_node_modules(&root), None);
+        std::fs::write(package.join("a/b/c/d").join(DLP_DUMP), b"x").unwrap();
+        assert_eq!(
+            dlp_in_node_modules(&root),
+            Some(package.join("a/b/c/d").join(DLP_DUMP))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_delegation_program_is_a_skip_or_a_failure_when_required() {
+        let mut harness = env();
+        assert!(!harness.load_real_dlp(None, false), "a skip");
+        assert!(harness.svm.get_account(&DELEGATION_PROGRAM).is_none());
+        let required = std::panic::AssertUnwindSafe(move || harness.load_real_dlp(None, true));
+        let panic = std::panic::catch_unwind(required).unwrap_err();
+        let message = panic.downcast_ref::<String>().expect("a message");
+        assert!(message.contains("REQUIRE_REAL_DLP"), "{message}");
+
+        // A binary that is found is loaded, required or not.
+        let dir = scratch("load");
+        let so = dir.join("dlp.so");
+        std::fs::write(&so, MOCK_DLP_SO).unwrap();
+        for required in [false, true] {
+            let mut harness = env();
+            assert!(harness.load_real_dlp(Some(so.clone()), required));
+            let program = harness
+                .svm
+                .get_account(&DELEGATION_PROGRAM)
+                .expect("loaded");
+            assert!(program.executable);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_requirement_is_read_from_the_environment() {
+        // No other test in this crate reads this variable.
+        for (value, required) in [("1", true), ("true", true), ("0", false), ("", false)] {
+            std::env::set_var("REQUIRE_REAL_DLP", value);
+            assert_eq!(require_real_dlp(), required, "{value:?}");
+        }
+        std::env::remove_var("REQUIRE_REAL_DLP");
+        assert!(!require_real_dlp());
     }
 
     #[test]
