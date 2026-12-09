@@ -14,6 +14,9 @@
 # VRF, Hydra and ephemeral SPL programs. The rollup's identity is
 # mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev.
 #
+# LOCAL_ROLLUP_PRIVATE=1 also starts the query filtering service on
+# 127.0.0.1:6699, the token-gated front door a private rollup is read through.
+#
 # The rollup preallocates about 8 GB under LOCAL_ROLLUP_DIR (default
 # ./.local-rollup). Keep that on a real disk: on a tmpfs /tmp it eats RAM
 # and can hit a quota.
@@ -98,6 +101,17 @@ done
 RUST_LOG=${RUST_LOG:-info} setsid ephemeral-validator "$dir/er.toml" >"$dir/er.log" 2>&1 &
 pids+=($!)
 wait_for http://127.0.0.1:7799 er
+if [ -n "${LOCAL_ROLLUP_PRIVATE:-}" ]; then
+  # The front door of a private rollup: reads pass only with a token whose
+  # wallet the account's permission lists. Public on 6699, rollup behind it.
+  setsid query-filtering-service --listen-addr 127.0.0.1:6699 --listen-addr-ws 127.0.0.1:6700 \
+    --ephemeral-url http://127.0.0.1:7799 --ephemeral-url-ws ws://127.0.0.1:7800 >"$dir/qfs.log" 2>&1 &
+  pids+=($!)
+  for _ in $(seq 30); do
+    curl -s -m 2 -o /dev/null "http://127.0.0.1:6699/auth/challenge?pubkey=11111111111111111111111111111111" && break
+    sleep 0.5
+  done
+fi
 cd "$OLDPWD"
 
 "$@"

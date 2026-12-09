@@ -23,6 +23,7 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
 | The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
 | On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
+| A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
@@ -33,7 +34,7 @@ Not verified, because it needs devnet, a key or a device:
 * On devnet or mainnet, anything at all. The local run uses MagicBlock's validator binaries, but fees, commit sponsorship, timing and the deployed program versions there can differ.
 * What a failed post-commit action leaves behind, and an action that needs more than its default budget.
 * Ephemeral accounts: the 10,240 byte ceiling and whether they survive a rollup restart.
-* Every private-rollup behaviour: that a sealed account cannot be read, that a non-member's transaction can still drive the program, the Hydra crank firing, the VRF callback, ephemeral token accounts. `examples/sealed` shows only that the calls are well formed.
+* The private rollup on MagicBlock's TEE endpoint. Sealing, sealed reads and a non-member's write pass on the local stack ("Spike 2" below); the Hydra crank firing, the VRF callback and ephemeral token accounts have only been shown to be well-formed calls.
 * feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
 * The Mobile Wallet Adapter signer on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
 * `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
@@ -295,7 +296,7 @@ crates/feed-kit/          src/{plan,client,budget,cache,reference,reporter,statu
 ts/                       src/{execute,accounts,instructions,session,signers,errors}.ts  test/  fixtures/kit.json
 examples/counter/         src/lib.rs  tests/{common,runtime_local,runtime_rollup,abi_fixtures}
 examples/sealed/          src/lib.rs  tests/runtime.rs
-scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  secret-scan.sh  build-mocks.sh
+scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  spike-sealed.mjs  secret-scan.sh  build-mocks.sh
 toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 ```
 
@@ -326,6 +327,27 @@ Local set-up the script does for itself and devnet does not need: it funds the e
 
 Still to show on devnet (`--validator <identity> --keypair <admin wallet>`, which spends SOL): the same 17 checks, the real commit fee after the sponsored commits run out, and what a failed action leaves behind.
 
-### Spike 2: the sealed account (not run)
+### Spike 2: the sealed account (the deciding half passes locally)
 
-`examples/sealed` on the private rollup: an outsider cannot read the sealed book; a non-member's `PlaceBid` still writes it; nothing reaches mainnet without a commit; the crank runs `Tick` unattended; `Draw` gets its callback; an ephemeral token account enters the rollup, moves and comes back. If the read or write checks fail, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature. The local base validator preloads MagicBlock's permission and VRF programs (and `eHyd5…`, by its name the Hydra program), and the same npm package ships a query filtering service, a Hydra cranker and a VRF oracle (`mb-stack`), so much of this can probably be tried locally before devnet. That has not been attempted, and whether the local stack seals reads the way the TEE endpoint does is unknown.
+```sh
+SEALED_PROGRAM_ID=$ID cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
+LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh "$ID=<dir>/sealed.so" -- node scripts/spike-sealed.mjs --program "$ID" --send
+```
+
+`LOCAL_ROLLUP_PRIVATE=1` adds MagicBlock's query filtering service (0.1.3) on port 6699: the token-gated front door a private rollup is read through. On 9 Dec 2026 all 14 checks passed against `examples/sealed` (`Init`, `Seal`, `PlaceBid`):
+
+| Question | Measured locally |
+| --- | --- |
+| Can a program seal an account with an empty member list? | Yes: `acl::seal` signed by the account's own seeds creates a 68-byte permission that exists only in the rollup |
+| Who can read the sealed account through the door? | Nobody: an outsider with a token, the wallet that paid for the seal, and a caller with no token are all answered as if the account did not exist |
+| Can a wallet that cannot read it still change it? | Yes: an outsider's `PlaceBid` updated the book |
+| Can the bid be read from the transaction instead? | No: `getTransaction` answers every caller, the bidder included, with no instructions, account keys, logs or balances; `getSignaturesForAddress` of the book returns nothing |
+| Does anything reach mainnet? | No, without a commit |
+
+Three things a product must design around:
+
+* **Before `Seal` the account is public**, to callers with no token too. Seal in the instruction that makes the account usable, and refuse bids until then.
+* **A wallet's own list of rollup signatures is visible to others** (`getSignaturesForAddress` of the bidder returned its signatures). The contents are hidden, but that a wallet sent something, and when, is not. If who bid must stay secret, have every member send a transaction each round.
+* **The bidder cannot read their bid back** from the chain, so the app has to remember it.
+
+What this run cannot show: that the operator cannot read the account. Locally the rollup's own port is open, and the script uses it to check results; on MagicBlock's private rollup that port is inside a TEE, which only the devnet TEE endpoint can demonstrate. Not run anywhere yet: the Hydra crank firing `Tick` unattended, `Draw` getting its VRF callback, and an ephemeral token account entering the rollup, moving and coming back. If the devnet TEE run contradicts the table, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
