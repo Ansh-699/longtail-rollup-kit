@@ -257,6 +257,65 @@ fn schedule_creates_one_crank_that_calls_tick() {
 }
 
 #[test]
+fn a_bounded_schedule_carries_its_number_of_runs() {
+    let mut env = setup();
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let bounded = |env: &mut Env, runs: &[u8]| {
+        let mut data = vec![SCHEDULE];
+        data.extend_from_slice(&20u64.to_le_bytes());
+        data.extend_from_slice(runs);
+        env.send_payer(env.ix(data, schedule_accounts(crank_address)))
+    };
+    // Zero runs would mean forever to Hydra; a short count is not a count.
+    assert_err(
+        bounded(&mut env, &0u64.to_le_bytes()),
+        KitError::InvalidValue,
+    );
+    assert_err(bounded(&mut env, &[3, 0, 0]), KitError::InvalidInstruction);
+    assert_err(bounded(&mut env, &[3; 9]), KitError::InvalidInstruction);
+    assert_eq!(env.get::<Book>(&book()).crank, [0; 32], "nothing was set");
+
+    let meta = bounded(&mut env, &3u64.to_le_bytes()).expect("Schedule with a count");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    // The official crate's own `Create` for the same crank, three runs.
+    let metas = [
+        crank::SchedMeta::writable(book().to_bytes()),
+        crank::SchedMeta::readonly(INSTRUCTIONS_SYSVAR.to_bytes()),
+    ];
+    let args = crank::CreateArgs {
+        seed: CRANK_SEED,
+        authority: [0; 32],
+        start_slot: 0,
+        interval_slots: 20,
+        remaining: 3,
+        priority_tip: 0,
+        cu_limit: 0,
+        scheduled: &[crank::ScheduledIx {
+            program_id: ID.to_bytes(),
+            metas: &metas,
+            data: &[TICK],
+        }],
+    };
+    let mut expected = [0u8; crank::SCHEDULE_DATA_MAX];
+    let len = args.write_to(&mut expected);
+    assert_eq!(calls[0].data, &expected[..len]);
+    // Runs left sit after the discriminator, seed, authority, start slot
+    // and interval.
+    assert_eq!(calls[0].data[81..89], 3u64.to_le_bytes());
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (book(), true, true),
+            (crank_address, false, true),
+            (MAGIC_VAULT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
+    assert_eq!(env.get::<Book>(&book()).crank, crank_address.to_bytes());
+}
+
+#[test]
 fn tick_runs_only_behind_a_trigger_of_its_own_crank() {
     let mut env = setup();
     let crank_address = crank::crank_address(&book(), &CRANK_SEED);

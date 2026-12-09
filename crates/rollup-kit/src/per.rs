@@ -159,6 +159,71 @@ pub mod crank {
         instruction: ScheduledIx,
         signers: &[Signer],
     ) -> ProgramResult {
+        // On the wire, zero runs left means forever.
+        create(
+            sponsor,
+            crank,
+            vault,
+            magic_program,
+            hydra_program,
+            seed,
+            authority,
+            interval_slots,
+            0,
+            instruction,
+            signers,
+        )
+    }
+
+    /// [`schedule`] for a crank that stops by itself: the instruction runs
+    /// `runs` times, `interval_slots` apart, and never again. Zero runs is
+    /// refused, because Hydra would read it as forever.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_runs(
+        sponsor: &AccountView,
+        crank: &AccountView,
+        vault: &AccountView,
+        magic_program: &AccountView,
+        hydra_program: &AccountView,
+        seed: [u8; 32],
+        authority: [u8; 32],
+        interval_slots: u64,
+        runs: u64,
+        instruction: ScheduledIx,
+        signers: &[Signer],
+    ) -> ProgramResult {
+        if runs == 0 {
+            return Err(Error::InvalidValue.into());
+        }
+        create(
+            sponsor,
+            crank,
+            vault,
+            magic_program,
+            hydra_program,
+            seed,
+            authority,
+            interval_slots,
+            runs,
+            instruction,
+            signers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        sponsor: &AccountView,
+        crank: &AccountView,
+        vault: &AccountView,
+        magic_program: &AccountView,
+        hydra_program: &AccountView,
+        seed: [u8; 32],
+        authority: [u8; 32],
+        interval_slots: u64,
+        remaining: u64,
+        instruction: ScheduledIx,
+        signers: &[Signer],
+    ) -> ProgramResult {
         let (expected, _) = find_ephemeral_crank_pda(sponsor.address().as_array(), &seed);
         if *vault.address() != magicblock::EPHEMERAL_VAULT_ID
             || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
@@ -177,7 +242,7 @@ pub mod crank {
                 authority,
                 start_slot: 0,
                 interval_slots,
-                remaining: 0,
+                remaining,
                 priority_tip: 0,
                 cu_limit: 0,
                 scheduled: &[instruction],
