@@ -397,6 +397,47 @@ impl<'a> Commit<'a> {
             core::slice::from_ref(payer_signer),
         )
     }
+
+    /// Schedules a commit of `member` that hands it back to this program on
+    /// mainnet and then calls `destination` there with `action_data` over
+    /// `action_accounts` (`(address, writable)`), paid like the action of
+    /// [`Commit::commit_with_action`].
+    ///
+    /// The action hangs on the undelegation, not on the commit, so its
+    /// target may write the account: it runs once the account is back with
+    /// its program. It is not atomic with either step. Its target must be
+    /// permissionless and idempotent, so anyone can send it again.
+    pub fn commit_and_undelegate_with_action(
+        &self,
+        member: &AccountView,
+        payer_signer: &Signer,
+        destination: &Address,
+        action_data: &[u8],
+        action_accounts: &[(&Address, bool)],
+    ) -> ProgramResult {
+        let mut data = [0u8; UNDELEGATE_ACTION_DATA_MAX];
+        let len = encode_commit_and_undelegate_with_action(
+            destination,
+            action_data,
+            action_accounts,
+            &mut data,
+        )?;
+        let metas = [
+            InstructionAccount::writable_signer(self.payer.address()),
+            InstructionAccount::writable(self.magic_context.address()),
+            InstructionAccount::writable(self.fee_vault.address()),
+            InstructionAccount::writable(member.address()),
+        ];
+        invoke_signed_with_bounds::<4, _>(
+            &InstructionView {
+                program_id: &MAGIC_PROGRAM_ID,
+                accounts: &metas,
+                data: &data[..len],
+            },
+            &[self.payer, self.magic_context, self.fee_vault, member],
+            core::slice::from_ref(payer_signer),
+        )
+    }
 }
 
 /// `ScheduleIntentBundle(MagicIntentBundleArgs { commit:
@@ -480,18 +521,48 @@ pub fn encode_commit_with_action(
     w.put(&1u64.to_le_bytes());
     w.put(&[3]); // committed account index
     w.put(&1u64.to_le_bytes()); // one base action
-    w.put(&[ACTION_ESCROW_INDEX]);
-    w.put(&(action_data.len() as u64).to_le_bytes());
-    w.put(action_data);
-    w.put(&ACTION_COMPUTE_UNITS.to_le_bytes());
-    w.put(&[0]); // escrow_authority: the payer
-    w.put(destination.as_ref());
-    w.put(&(action_accounts.len() as u64).to_le_bytes());
-    for (address, writable) in action_accounts {
-        w.put(address.as_ref());
-        w.put(&[*writable as u8]);
-    }
+    w.action(destination, action_data, action_accounts);
     w.put(&[0, 0, 0]); // the three other intents: None
+    w.put(&0u64.to_le_bytes()); // standalone_actions: empty
+    Ok(w.at)
+}
+
+pub const UNDELEGATE_ACTION_DATA_MAX: usize = 4
+    + 2
+    + 4
+    + 8
+    + 1
+    + 4
+    + 8
+    + (1 + 8 + MAX_ACTION_DATA + 4 + 1 + 32 + 8 + MAX_ACTION_ACCOUNTS * 33)
+    + 2
+    + 8;
+
+/// `ScheduleIntentBundle` with `commit_and_undelegate:
+/// Some(CommitAndUndelegateArgs { commit_type: Standalone([3]),
+/// undelegate_type: WithBaseActions { base_actions: [BaseActionArgs { .. }]
+/// } })`: the action of [`encode_commit_with_action`], attached to the
+/// undelegation instead of the commit.
+pub fn encode_commit_and_undelegate_with_action(
+    destination: &Address,
+    action_data: &[u8],
+    action_accounts: &[(&Address, bool)],
+    out: &mut [u8; UNDELEGATE_ACTION_DATA_MAX],
+) -> Result<usize, ProgramError> {
+    if action_data.len() > MAX_ACTION_DATA || action_accounts.len() > MAX_ACTION_ACCOUNTS {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    out.fill(0);
+    let mut w = Writer { out, at: 0 };
+    w.put(&SCHEDULE_INTENT_BUNDLE.to_le_bytes());
+    w.put(&[0, 1]); // commit: None, commit_and_undelegate: Some
+    w.put(&0u32.to_le_bytes()); // CommitTypeArgs::Standalone
+    w.put(&1u64.to_le_bytes());
+    w.put(&[3]); // committed account index
+    w.put(&1u32.to_le_bytes()); // UndelegateTypeArgs::WithBaseActions
+    w.put(&1u64.to_le_bytes()); // one base action
+    w.action(destination, action_data, action_accounts);
+    w.put(&[0, 0]); // commit_finalize, commit_finalize_and_undelegate: None
     w.put(&0u64.to_le_bytes()); // standalone_actions: empty
     Ok(w.at)
 }
@@ -505,6 +576,21 @@ impl Writer<'_> {
     fn put(&mut self, bytes: &[u8]) {
         self.out[self.at..self.at + bytes.len()].copy_from_slice(bytes);
         self.at += bytes.len();
+    }
+
+    /// One `BaseActionArgs`: the payer's escrow pays, no account signs.
+    fn action(&mut self, destination: &Address, data: &[u8], accounts: &[(&Address, bool)]) {
+        self.put(&[ACTION_ESCROW_INDEX]);
+        self.put(&(data.len() as u64).to_le_bytes());
+        self.put(data);
+        self.put(&ACTION_COMPUTE_UNITS.to_le_bytes());
+        self.put(&[0]); // escrow_authority: the payer
+        self.put(destination.as_ref());
+        self.put(&(accounts.len() as u64).to_le_bytes());
+        for (address, writable) in accounts {
+            self.put(address.as_ref());
+            self.put(&[*writable as u8]);
+        }
     }
 }
 

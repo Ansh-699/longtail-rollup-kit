@@ -508,6 +508,165 @@ fn a_dropped_action_is_recovered_by_anyone() {
     assert_eq!(world.recorded(&a), 9);
 }
 
+/// One `Record` action for `owner`'s counter, as the official crate
+/// writes it.
+fn record_action(owner: &Address) -> BaseActionArgs {
+    BaseActionArgs {
+        args: ActionArgs {
+            escrow_index: ACTION_ESCROW_INDEX,
+            data: vec![RECORD],
+        },
+        compute_units: ACTION_COMPUTE_UNITS,
+        escrow_authority: 0,
+        destination_program: pk(&ID),
+        accounts: vec![
+            ShortAccountMeta {
+                pubkey: pk(&counter(owner)),
+                is_writable: false,
+            },
+            ShortAccountMeta {
+                pubkey: pk(&tally(owner)),
+                is_writable: true,
+            },
+        ],
+    }
+}
+
+#[test]
+fn exit_commits_undelegates_and_records_once_the_counter_is_back() {
+    let Some((mut world, alice)) = in_rollup(Dlp::Mock) else {
+        return;
+    };
+    let a = alice.pubkey();
+    world.bump(&alice, &a, 5, None).unwrap();
+    // A session key cannot exit, nor anyone else.
+    let mallory = world.env.funded(Keypair::new());
+    assert_err(world.exit_as(&mallory, &a), KitError::InvalidAccount);
+
+    let meta = world.exit(&alice).expect("Exit in rollup mode");
+    let calls = magic_calls(&meta);
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_commit_accounts(call);
+    assert_eq!(call.accounts.len(), 4);
+    let member = &call.accounts[3];
+    assert_eq!(
+        (member.address, member.is_writable, member.owner),
+        (counter(&a), true, ID)
+    );
+    assert_eq!(
+        call.data,
+        schedule(MagicIntentBundleArgs {
+            commit_and_undelegate: Some(CommitAndUndelegateArgs {
+                commit_type: CommitTypeArgs::Standalone(vec![3]),
+                undelegate_type: UndelegateTypeArgs::WithBaseActions {
+                    base_actions: vec![record_action(&a)],
+                },
+            }),
+            ..Default::default()
+        }),
+        "the bytes the official crate writes"
+    );
+    assert_eq!(call.undelegated(), [counter(&a)]);
+    assert!(call.committed().is_empty());
+    assert_eq!(call.actions(), [world.record_ix(&a)]);
+    assert_eq!(world.env.get::<Sponsor>(&sponsor()).commits, 1);
+
+    // Mainnet: the commit lands, the delegation program hands the counter
+    // back, then the action runs. Until then nothing is recorded and the
+    // counter cannot be closed.
+    world.env.leave_rollup(&[counter(&a)]);
+    assert_eq!(world.recorded(&a), 0);
+    assert_err(world.close(&alice), KitError::InvalidAccount);
+    world
+        .env
+        .mock_undelegate(&counter(&a), &[COUNTER_SEED, a.as_ref()])
+        .expect("the undelegate callback");
+    assert_err(world.close(&alice), Error::NotSettled);
+    world.env.run_actions(call).expect("the scheduled action");
+    let state = world.env.get::<Tally>(&tally(&a));
+    assert_eq!((state.recorded, state.records), (5, 1));
+    world.close(&alice).expect("Close on mainnet");
+    assert!(!world.env.exists(&counter(&a)) && !world.env.exists(&tally(&a)));
+}
+
+#[test]
+fn a_wrong_commit_tail_is_refused_on_exit() {
+    let Some((mut world, alice)) = in_rollup(Dlp::Mock) else {
+        return;
+    };
+    let a = alice.pubkey();
+    world.bump(&alice, &a, 5, None).unwrap();
+    let mut accounts = vec![
+        rs(a),
+        r(config()),
+        w(counter(&a)),
+        w(sponsor()),
+        r(tally(&a)),
+    ];
+    accounts.extend(commit_tail(&[8; 32]));
+    let ix = world.env.ix(vec![EXIT], accounts);
+    assert_err(
+        world.env.send(ix, &[&alice]),
+        KitError::MagicBlockInvalidAccount,
+    );
+    assert_eq!(world.env.get::<Counter>(&counter(&a)).settled, 0);
+    assert_eq!(world.env.get::<Sponsor>(&sponsor()).commits, 0);
+}
+
+/// Chit's case: the account that pays for the commit is the account the
+/// commit names, so it appears twice in the call (as the payer at 0 and as
+/// the committed account at 3).
+#[test]
+fn the_fee_payer_commits_itself_with_an_action() {
+    let Some((mut world, alice)) = in_rollup(Dlp::Mock) else {
+        return;
+    };
+    let a = alice.pubkey();
+    world.bump(&alice, &a, 9, None).unwrap();
+    world.settle(&alice).unwrap();
+    // The commit lands on mainnet; its action never runs.
+    world.env.leave_rollup(&[counter(&a)]);
+    assert_eq!(world.recorded(&a), 0);
+
+    // Only the admin spends the sponsor's commits.
+    assert_err(world.resend_as(&alice, &a), Error::Unauthorized);
+    let admin = world.env.payer.insecure_clone();
+    let meta = world.resend_as(&admin, &a).expect("Resend in rollup mode");
+    let calls = magic_calls(&meta);
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_commit_accounts(call);
+    assert_eq!(call.accounts.len(), 4);
+    // The same account again. The runtime gives every mention of an
+    // account the strongest role any mention has, so it signs here too.
+    assert_eq!(call.accounts[3], call.accounts[0]);
+    assert_eq!(
+        call.data,
+        schedule(MagicIntentBundleArgs {
+            commit: Some(CommitTypeArgs::WithBaseActions {
+                committed_accounts: vec![3],
+                base_actions: vec![record_action(&a)],
+            }),
+            ..Default::default()
+        }),
+        "the bytes the official crate writes"
+    );
+    assert_eq!(call.committed(), [sponsor()]);
+    assert!(call.undelegated().is_empty());
+    assert_eq!(call.actions(), [world.record_ix(&a)]);
+    assert_eq!(
+        world.env.get::<Sponsor>(&sponsor()).commits,
+        2,
+        "one for Settle, one for Resend"
+    );
+
+    world.env.leave_rollup(&[sponsor()]);
+    world.env.run_actions(call).expect("the scheduled action");
+    let state = world.env.get::<Tally>(&tally(&a));
+    assert_eq!((state.recorded, state.records), (9, 1));
+}
+
 #[test]
 fn a_session_key_bumps_in_the_rollup() {
     let Some(mut world) = world(Dlp::Mock) else {

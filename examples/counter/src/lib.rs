@@ -52,6 +52,8 @@ pub mod opcode {
     pub const OPEN_SESSION: u8 = 10;
     pub const CLOSE_SESSION: u8 = 11;
     pub const CLOSE_BOARD: u8 = 12;
+    pub const EXIT: u8 = 13;
+    pub const RESEND: u8 = 14;
 }
 
 /// The program's own errors. The kit's are `0x6B00..=0x6BFF`.
@@ -208,6 +210,8 @@ pub fn process_instruction(
         OPEN_SESSION => session::open(program_id, accounts, data, ACTION_BUMP, MAX_SESSION_SECONDS),
         CLOSE_SESSION => session::close(program_id, accounts),
         CLOSE_BOARD => close_board(program_id, accounts),
+        EXIT => exit(program_id, accounts),
+        RESEND => resend(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
@@ -596,6 +600,76 @@ fn close_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult 
     } else {
         close_account(board, admin)
     }
+}
+
+/// 13 `Exit` (rollup; the owner's own signature): `[owner (s), config,
+/// counter (w), sponsor (w), tally]`, then in rollup mode the commit tail.
+/// `Settle` and `Release` in one: marks the count settled, commits the
+/// counter and hands it back to mainnet, with `Record` as the action that
+/// runs there once the counter is back. Only the mark in local mode.
+fn exit(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [owner, config, counter, sponsor, tally, rest @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if !owner.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let config_state = load_config(config, program_id)?;
+    let key = owner.address().to_bytes();
+    let state = load_mut::<Counter, 2>(counter, &[COUNTER_SEED, &key], program_id)?;
+    let sponsor_state = load_sponsor(sponsor, program_id)?;
+    state.settled = state.count;
+
+    if config_state.rollup() {
+        sponsor_state.commits += 1;
+        let commit = Commit::parse(rest, sponsor, &config_state.validator)?;
+        let sb = [sponsor_state.bump];
+        let sponsor_seeds = seeds!(SPONSOR_SEED, &sb);
+        commit.commit_and_undelegate_with_action(
+            counter,
+            &Signer::from(&sponsor_seeds),
+            program_id,
+            &[opcode::RECORD],
+            &[(counter.address(), false), (tally.address(), true)],
+        )?;
+    }
+    Ok(())
+}
+
+/// 14 `Resend` (rollup; the admin, since it costs the sponsor a commit):
+/// `[admin (s), config, sponsor (w), counter, tally]`, then in rollup mode
+/// the commit tail. Schedules `Record` for a counter again, for when the
+/// action of its `Settle` was dropped and nobody sent it on mainnet.
+///
+/// An intent needs a committed account, and here that is the sponsor
+/// itself: the fee payer is also the account the commit names. Only the
+/// checks in local mode.
+fn resend(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [admin, config, sponsor, counter, tally, rest @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let config_state = load_config(config, program_id)?;
+    if !admin.is_signer() || admin.address().to_bytes() != config_state.admin {
+        return Err(Error::Unauthorized.into());
+    }
+    let sponsor_state = load_sponsor(sponsor, program_id)?;
+    let owner = cast::<Counter>(bytes(counter))?.owner;
+    load::<Counter, 2>(counter, &[COUNTER_SEED, &owner], program_id, true)?;
+
+    if config_state.rollup() {
+        sponsor_state.commits += 1;
+        let commit = Commit::parse(rest, sponsor, &config_state.validator)?;
+        let sb = [sponsor_state.bump];
+        let sponsor_seeds = seeds!(SPONSOR_SEED, &sb);
+        commit.commit_with_action(
+            sponsor,
+            &Signer::from(&sponsor_seeds),
+            program_id,
+            &[opcode::RECORD],
+            &[(counter.address(), false), (tally.address(), true)],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "bpf-entrypoint")]

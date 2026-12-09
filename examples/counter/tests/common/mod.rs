@@ -219,6 +219,35 @@ impl World {
             .send(self.env.ix(vec![RELEASE], accounts), &[owner])
     }
 
+    /// `Exit` signed by `signer` for `owner`'s counter.
+    pub fn exit_as(&mut self, signer: &Keypair, owner: &Address) -> Sent {
+        let mut accounts = vec![
+            rs(signer.pubkey()),
+            r(config()),
+            w(counter(owner)),
+            w(sponsor()),
+            r(tally(owner)),
+        ];
+        accounts.extend(self.commit_tail());
+        self.env.send(self.env.ix(vec![EXIT], accounts), &[signer])
+    }
+
+    pub fn exit(&mut self, owner: &Keypair) -> Sent {
+        self.exit_as(owner, &owner.pubkey())
+    }
+
+    pub fn resend_as(&mut self, admin: &Keypair, owner: &Address) -> Sent {
+        let mut accounts = vec![
+            rs(admin.pubkey()),
+            r(config()),
+            w(sponsor()),
+            r(counter(owner)),
+            r(tally(owner)),
+        ];
+        accounts.extend(self.commit_tail());
+        self.env.send(self.env.ix(vec![RESEND], accounts), &[admin])
+    }
+
     pub fn close(&mut self, owner: &Keypair) -> Sent {
         let key = owner.pubkey();
         let accounts = vec![ws(key), w(counter(&key)), w(tally(&key))];

@@ -249,6 +249,127 @@ fn commit_and_undelegate_matches_bincode_intent_bundle() {
     assert!(encode_commit_and_undelegate(0).is_err() && encode_commit_and_undelegate(3).is_err());
 }
 
+/// What the official crate writes for a commit of account 3 that hands it
+/// back and then runs one action on mainnet.
+fn undelegate_action_bundle(
+    destination: &Address,
+    data: &[u8],
+    accounts: &[(&Address, bool)],
+) -> Vec<u8> {
+    use magic::args::{CommitAndUndelegateArgs, UndelegateTypeArgs};
+    bincode::serialize(&MagicBlockInstruction::ScheduleIntentBundle(
+        MagicIntentBundleArgs {
+            commit_and_undelegate: Some(CommitAndUndelegateArgs {
+                commit_type: CommitTypeArgs::Standalone(vec![3]),
+                undelegate_type: UndelegateTypeArgs::WithBaseActions {
+                    base_actions: vec![BaseActionArgs {
+                        args: ActionArgs {
+                            escrow_index: ACTION_ESCROW_INDEX,
+                            data: data.to_vec(),
+                        },
+                        compute_units: ACTION_COMPUTE_UNITS,
+                        escrow_authority: 0,
+                        destination_program: pk(destination),
+                        accounts: accounts
+                            .iter()
+                            .map(|(address, writable)| ShortAccountMeta {
+                                pubkey: pk(address),
+                                is_writable: *writable,
+                            })
+                            .collect(),
+                    }],
+                },
+            }),
+            ..Default::default()
+        },
+    ))
+    .unwrap()
+}
+
+#[test]
+fn commit_and_undelegate_with_action_matches_bincode_intent_bundle() {
+    let destination = Address::new_from_array([1; 32]);
+    let keys: Vec<Address> = (0..=MAX_ACTION_ACCOUNTS as u8)
+        .map(|i| Address::new_from_array([i + 10; 32]))
+        .collect();
+    let metas: Vec<(&Address, bool)> = keys.iter().map(|k| (k, k.to_bytes()[0] % 2 == 0)).collect();
+    let data: Vec<u8> = (0..=MAX_ACTION_DATA as u8).collect();
+    // Stale bytes in the buffer must not leak into the encoding.
+    let mut out = [0xAAu8; UNDELEGATE_ACTION_DATA_MAX];
+    let mut check = |data: &[u8], metas: &[(&Address, bool)]| {
+        let len =
+            encode_commit_and_undelegate_with_action(&destination, data, metas, &mut out).unwrap();
+        assert_eq!(
+            &out[..len],
+            undelegate_action_bundle(&destination, data, metas)
+        );
+        len
+    };
+    // One opcode byte over a few accounts, nothing at all, and the most the
+    // kit allows, which fills the buffer exactly.
+    check(&[14], &metas[..3]);
+    check(&[], &[]);
+    let (full_data, full_metas) = (&data[..MAX_ACTION_DATA], &metas[..MAX_ACTION_ACCOUNTS]);
+    assert_eq!(check(full_data, full_metas), UNDELEGATE_ACTION_DATA_MAX);
+
+    // One byte or one account more is refused, not truncated.
+    for (data, metas) in [(&data[..], full_metas), (full_data, &metas[..])] {
+        assert!(
+            encode_commit_and_undelegate_with_action(&destination, data, metas, &mut out).is_err()
+        );
+    }
+}
+
+#[test]
+fn the_undelegation_carries_the_action_not_the_commit() {
+    use magic::args::UndelegateTypeArgs;
+    let destination = Address::new_from_array([7; 32]);
+    let (a, b) = (
+        Address::new_from_array([2; 32]),
+        Address::new_from_array([3; 32]),
+    );
+    let mut out = [0u8; UNDELEGATE_ACTION_DATA_MAX];
+    let len = encode_commit_and_undelegate_with_action(
+        &destination,
+        &[14, 1, 2],
+        &[(&a, true), (&b, false)],
+        &mut out,
+    )
+    .unwrap();
+    let MagicBlockInstruction::ScheduleIntentBundle(bundle) =
+        bincode::deserialize(&out[..len]).unwrap()
+    else {
+        panic!("not a ScheduleIntentBundle");
+    };
+    assert!(bundle.commit.is_none() && bundle.commit_finalize.is_none());
+    assert!(
+        bundle.commit_finalize_and_undelegate.is_none() && bundle.standalone_actions.is_empty()
+    );
+    let both = bundle.commit_and_undelegate.expect("commit and undelegate");
+    // Committed with nothing attached: the action runs once the account is
+    // back with its program.
+    assert_eq!(both.commit_type, CommitTypeArgs::Standalone(vec![3]));
+    let UndelegateTypeArgs::WithBaseActions { base_actions } = both.undelegate_type else {
+        panic!("the undelegation carries no action");
+    };
+    assert_eq!(base_actions.len(), 1);
+    assert_eq!(base_actions[0].args.data, [14, 1, 2]);
+    assert_eq!(base_actions[0].destination_program, pk(&destination));
+    assert_eq!(
+        base_actions[0].accounts,
+        [
+            ShortAccountMeta {
+                pubkey: pk(&a),
+                is_writable: true
+            },
+            ShortAccountMeta {
+                pubkey: pk(&b),
+                is_writable: false
+            }
+        ]
+    );
+}
+
 #[test]
 fn close_ephemeral_matches_bincode() {
     let expected = bincode::serialize(&MagicBlockInstruction::CloseEphemeralAccount).unwrap();

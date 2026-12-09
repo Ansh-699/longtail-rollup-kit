@@ -386,6 +386,53 @@ fn release_and_close_need_everything_settled_and_recorded() {
 }
 
 #[test]
+fn exit_settles_in_one_step_and_only_for_the_owner() {
+    let (mut world, alice) = setup();
+    let a = alice.pubkey();
+    world.bump(&alice, &a, 5, None).unwrap();
+    // Not somebody else, and not a session key: the counter is derived
+    // from the signer.
+    let mallory = outsider(&mut world);
+    assert_err(world.exit_as(&mallory, &a), KitError::InvalidAccount);
+    assert_eq!(world.env.get::<Counter>(&counter(&a)).settled, 0);
+
+    world.exit(&alice).unwrap();
+    assert_eq!(world.env.get::<Counter>(&counter(&a)).settled, 5);
+    assert_eq!(
+        world.env.get::<Sponsor>(&sponsor()).commits,
+        0,
+        "local mode commits nothing"
+    );
+    // Local mode schedules no action: Record is sent by hand, then Close.
+    assert_err(world.close(&alice), Error::NotSettled);
+    world.record(&a).unwrap();
+    world.close(&alice).unwrap();
+    assert!(!world.env.exists(&counter(&a)));
+}
+
+#[test]
+fn resend_is_for_the_admin_and_a_real_counter() {
+    let (mut world, alice) = setup();
+    let a = alice.pubkey();
+    assert_err(world.resend_as(&alice, &a), Error::Unauthorized);
+    let admin = world.env.payer.insecure_clone();
+    // A tally where the counter belongs.
+    let accounts = vec![
+        rs(admin.pubkey()),
+        r(config()),
+        w(sponsor()),
+        r(tally(&a)),
+        r(tally(&a)),
+    ];
+    let swapped = world.env.ix(vec![RESEND], accounts);
+    assert_err(world.env.send(swapped, &[&admin]), KitError::InvalidAccount);
+    // In local mode it is only those checks.
+    world.resend_as(&admin, &a).unwrap();
+    assert_eq!(world.env.get::<Sponsor>(&sponsor()).commits, 0);
+    assert_eq!(world.recorded(&a), 0);
+}
+
+#[test]
 fn only_the_owner_closes_a_counter() {
     let (mut world, alice) = setup();
     let a = alice.pubkey();
@@ -414,7 +461,8 @@ fn the_board_is_created_once_and_closed_by_the_admin() {
 #[test]
 fn unknown_and_empty_instructions_are_refused() {
     let (mut world, _alice) = setup();
-    for data in [vec![], vec![13], vec![195], vec![255]] {
+    // 15 is the first opcode the program does not have.
+    for data in [vec![], vec![15], vec![195], vec![255]] {
         let ix = world.env.ix(data, vec![r(config())]);
         assert_err(world.env.send_payer(ix), Error::InvalidInstruction);
     }
@@ -506,6 +554,16 @@ fn an_owner_who_did_not_sign_authorises_nothing() {
         ),
         (vec![CLOSE], vec![w(a), w(counter(&a)), w(tally(&a))]),
         (vec![CLOSE_SESSION], vec![w(a), w(session(&a, &key))]),
+        (
+            vec![EXIT],
+            vec![
+                r(a),
+                r(config()),
+                w(counter(&a)),
+                w(sponsor()),
+                r(tally(&a)),
+            ],
+        ),
     ];
     for (data, accounts) in attempts {
         let ix = world.env.ix(data, accounts);
