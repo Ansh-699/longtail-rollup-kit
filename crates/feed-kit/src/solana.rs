@@ -65,6 +65,7 @@ pub fn set_compute_unit_limit(units: u32) -> Instruction {
     }
 }
 
+#[derive(Clone)]
 pub struct Keypair {
     signing: SigningKey,
 }
@@ -89,6 +90,14 @@ impl Keypair {
 
     pub fn pubkey(&self) -> Pubkey {
         self.signing.verifying_key().to_bytes()
+    }
+
+    /// The ed25519 signature of `message` as it is, with no prefix: what a
+    /// login challenge of the private rollup's front door asks for. Never
+    /// sign bytes a stranger chose without looking at them: a serialized
+    /// transaction is a message too.
+    pub fn sign_message(&self, message: &[u8]) -> [u8; 64] {
+        self.signing.sign(message).to_bytes()
     }
 }
 
@@ -189,4 +198,72 @@ pub fn sign_transaction(
         );
     }
     Ok((wire, signature))
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    use super::*;
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// RFC 8032, section 7.1, test 2: a one-byte message.
+    #[test]
+    fn a_message_is_signed_as_rfc_8032_says() {
+        let seed: [u8; 32] =
+            hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+                .try_into()
+                .unwrap();
+        let key = Keypair::from_seed(&seed);
+        assert_eq!(
+            key.pubkey().to_vec(),
+            hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+        );
+        let signature = key.sign_message(&[0x72]);
+        assert_eq!(
+            signature.to_vec(),
+            hex(concat!(
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da",
+                "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+            ))
+        );
+        // It verifies for this message and this key only.
+        let public = VerifyingKey::from_bytes(&key.pubkey()).unwrap();
+        let signature = Signature::from_bytes(&signature);
+        assert!(public.verify(&[0x72], &signature).is_ok());
+        assert!(public.verify(&[0x73], &signature).is_err());
+        let other = VerifyingKey::from_bytes(&Keypair::from_seed(&[1; 32]).pubkey()).unwrap();
+        assert!(other.verify(&[0x72], &signature).is_err());
+    }
+
+    #[test]
+    fn a_cloned_key_is_the_same_key() {
+        let key = Keypair::from_seed(&[9; 32]);
+        let copy = key.clone();
+        assert_eq!(copy.pubkey(), key.pubkey());
+        let challenge = b"sign in to the rollup: 5f2c";
+        assert_eq!(copy.sign_message(challenge), key.sign_message(challenge));
+        // And it signs the same transaction.
+        let transfer = Instruction {
+            program_id: [0; 32],
+            accounts: vec![AccountMeta {
+                pubkey: key.pubkey(),
+                is_signer: true,
+                is_writable: true,
+            }],
+            data: vec![2, 0, 0, 0],
+        };
+        let transfer = [transfer];
+        let ours = sign_transaction(&key, &transfer, &[5; 32]).unwrap();
+        assert_eq!(sign_transaction(&copy, &transfer, &[5; 32]).unwrap(), ours);
+        // A transaction's signature is the signature of its message.
+        let message = &ours.0[65..];
+        assert_eq!(key.sign_message(message), ours.1);
+    }
 }

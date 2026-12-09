@@ -295,25 +295,164 @@ impl Reporter {
         E: Fn(&Post) -> Instruction,
     {
         let mut passes = Passes::default();
-        let mut backoff = Duration::from_secs(self.config.post_when_age_s.max(1));
+        let mut backoff = self.first_backoff();
         loop {
-            let wait = match self.step(&mut passes, &compute, &encode).await {
-                Ok(post) => {
-                    backoff = Duration::from_secs(self.config.post_when_age_s.max(1));
-                    self.next_check(post.is_some())
-                }
-                Err(error) => {
-                    backoff = (backoff * 2).min(Duration::from_secs(60));
-                    passes.blockhash = None;
-                    self.update(|status| {
-                        status.errors += 1;
-                        status.last_error = Some(format!("{error:#}").chars().take(300).collect());
-                    });
-                    tracing::warn!("reporter: {error:#}");
-                    backoff
-                }
-            };
+            let wait = self
+                .turn(&mut passes, &mut backoff, &compute, &encode)
+                .await;
             tokio::time::sleep(wait).await;
+        }
+    }
+
+    fn first_backoff(&self) -> Duration {
+        Duration::from_secs(self.config.post_when_age_s.max(1))
+    }
+
+    /// One pass and what it means for the loop: the wait before the next
+    /// one. An error is counted, logged and backed off from.
+    async fn turn<C, F, E>(
+        &self,
+        passes: &mut Passes,
+        backoff: &mut Duration,
+        compute: &C,
+        encode: &E,
+    ) -> Duration
+    where
+        C: Fn() -> F,
+        F: Future<Output = Result<Reading>>,
+        E: Fn(&Post) -> Instruction,
+    {
+        match self.step(passes, compute, encode).await {
+            Ok(post) => {
+                *backoff = self.first_backoff();
+                self.next_check(post.is_some())
+            }
+            Err(error) => {
+                *backoff = (*backoff * 2).min(Duration::from_secs(60));
+                passes.blockhash = None;
+                self.update(|status| {
+                    status.errors += 1;
+                    status.last_error = Some(format!("{error:#}").chars().take(300).collect());
+                });
+                tracing::warn!("reporter: {error:#}");
+                *backoff
+            }
+        }
+    }
+}
+
+/// Several slots driven by one loop and one key: a [`Reporter`] for each,
+/// taken in turn. Each slot keeps its own status, its own posting schedule
+/// and its own backoff, and posts in its own transaction, so a slot whose
+/// source is down or whose post the program refuses does not hold up the
+/// others.
+///
+/// `compute` and `encode` take the slot's position in the list given to
+/// [`Reporters::new`].
+pub struct Reporters {
+    slots: Vec<Reporter>,
+}
+
+impl Reporters {
+    /// One reporter for each `(account, slot offset)`, all signing with
+    /// `key` and sharing `config`.
+    pub fn new(
+        chain_url: &str,
+        send_url: &str,
+        key: &Keypair,
+        slots: &[(Pubkey, usize)],
+        config: ReporterConfig,
+    ) -> Result<Self> {
+        let slots = slots
+            .iter()
+            .map(|(account, offset)| {
+                Reporter::new(
+                    chain_url,
+                    send_url,
+                    key.clone(),
+                    *account,
+                    *offset,
+                    config.clone(),
+                )
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { slots })
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// The status of each slot, in order, shared with the status endpoint.
+    pub fn statuses(&self) -> Vec<Arc<Mutex<ReporterStatus>>> {
+        self.slots.iter().map(Reporter::status).collect()
+    }
+
+    /// One pass of every slot in turn: [`Reporter::step`] for each, with
+    /// its own `passes` entry (one per slot, as [`Reporters::passes`]
+    /// makes them).
+    pub async fn step<C, F, E>(
+        &self,
+        passes: &mut [Passes],
+        compute: &C,
+        encode: &E,
+    ) -> Vec<Result<Option<Post>>>
+    where
+        C: Fn(usize) -> F,
+        F: Future<Output = Result<Reading>>,
+        E: Fn(usize, &Post) -> Instruction,
+    {
+        assert_eq!(passes.len(), self.slots.len(), "one Passes for each slot");
+        let mut results = Vec::with_capacity(self.slots.len());
+        for (index, (slot, passes)) in self.slots.iter().zip(passes).enumerate() {
+            let result = slot
+                .step(passes, &|| compute(index), &|post| encode(index, post))
+                .await;
+            results.push(result);
+        }
+        results
+    }
+
+    /// Fresh state for [`Reporters::step`]: one entry for each slot.
+    pub fn passes(&self) -> Vec<Passes> {
+        self.slots.iter().map(|_| Passes::default()).collect()
+    }
+
+    /// Runs every slot forever in this one task. A slot is visited when
+    /// its own wait is over; the task sleeps until the next one is due.
+    pub async fn run<C, F, E>(self: Arc<Self>, compute: C, encode: E)
+    where
+        C: Fn(usize) -> F,
+        F: Future<Output = Result<Reading>>,
+        E: Fn(usize, &Post) -> Instruction,
+    {
+        if self.slots.is_empty() {
+            return;
+        }
+        let mut passes = self.passes();
+        let mut backoffs: Vec<Duration> = self.slots.iter().map(Reporter::first_backoff).collect();
+        let mut due = vec![tokio::time::Instant::now(); self.slots.len()];
+        loop {
+            for (index, slot) in self.slots.iter().enumerate() {
+                if due[index] > tokio::time::Instant::now() {
+                    continue;
+                }
+                let wait = slot
+                    .turn(
+                        &mut passes[index],
+                        &mut backoffs[index],
+                        &|| compute(index),
+                        &|post| encode(index, post),
+                    )
+                    .await;
+                due[index] = tokio::time::Instant::now() + wait;
+            }
+            let next = due.iter().min().expect("at least one slot");
+            tokio::time::sleep_until(*next).await;
         }
     }
 }
@@ -603,6 +742,212 @@ mod tests {
             "{post:?}"
         );
         assert_eq!(reporter.status().lock().unwrap().target, Some(279.4));
+    }
+
+    /// Two slots in the one account the mock serves: the first at
+    /// `OFFSET`, the second right behind it.
+    fn two_slots(chain: &Chain, first: Slot, second: Slot) {
+        chain.set_slot(first);
+        let mut data = chain.account.lock().unwrap().clone().unwrap();
+        for word in [
+            second.value.to_le_bytes(),
+            second.confidence.to_le_bytes(),
+            second.publish_time.to_le_bytes(),
+            second.sequence.to_le_bytes(),
+        ] {
+            data.extend_from_slice(&word);
+        }
+        *chain.account.lock().unwrap() = Some(data);
+    }
+
+    /// The post instruction of slot `index`: opcode 3, the index, the fields.
+    fn encode_slot(index: usize, post: &Post) -> Instruction {
+        let mut instruction = encode(post);
+        instruction.data.insert(1, index as u8);
+        instruction
+    }
+
+    fn old(value: i64, age: i64) -> Slot {
+        Slot {
+            value,
+            confidence: 0,
+            publish_time: now_s() as i64 - age,
+            sequence: 1,
+        }
+    }
+
+    async fn reporters(chain: &Chain, config: ReporterConfig) -> Reporters {
+        let url = chain.serve().await;
+        let slots = [([8; 32], OFFSET), ([8; 32], OFFSET + 32)];
+        Reporters::new(&url, &url, &Keypair::from_seed(&[7; 32]), &slots, config).unwrap()
+    }
+
+    #[tokio::test]
+    async fn several_slots_are_posted_in_one_pass_each_in_its_own_transaction() {
+        let chain = Chain::default();
+        two_slots(&chain, old(13_970_000, 10), old(6_100_000, 10));
+        let reporters = reporters(&chain, config()).await;
+        assert_eq!((reporters.len(), reporters.is_empty()), (2, false));
+        let mut passes = reporters.passes();
+        let values = [139.71, 61.02];
+        let compute = |index: usize| async move { Ok(fresh(values[index])) };
+
+        let results = reporters.step(&mut passes, &compute, &encode_slot).await;
+        let posts: Vec<Post> = results
+            .into_iter()
+            .map(|result| result.unwrap().expect("a post"))
+            .collect();
+        assert_eq!(
+            (posts[0].value, posts[1].value),
+            (13_971_000, 6_102_000),
+            "each slot walks from its own value to its own target"
+        );
+        let sent = chain.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "one transaction a slot");
+        for (index, wire) in sent.iter().enumerate() {
+            assert!(contains(wire, &encode_slot(index, &posts[index]).data));
+            assert!(!contains(
+                wire,
+                &encode_slot(1 - index, &posts[1 - index]).data
+            ));
+            assert!(contains(wire, &Keypair::from_seed(&[7; 32]).pubkey()));
+        }
+        let statuses = reporters.statuses();
+        for (index, status) in statuses.iter().enumerate() {
+            let status = status.lock().unwrap().clone();
+            assert_eq!((status.posts, status.stopped), (1, None));
+            assert_eq!(status.target, Some(values[index]));
+        }
+
+        // Both land: the next pass sees it and sends nothing.
+        two_slots(
+            &chain,
+            Slot {
+                sequence: 2,
+                ..slot_of(&posts[0])
+            },
+            Slot {
+                sequence: 2,
+                ..slot_of(&posts[1])
+            },
+        );
+        let results = reporters.step(&mut passes, &compute, &encode_slot).await;
+        assert!(results.iter().all(|result| matches!(result, Ok(None))));
+        assert_eq!(chain.sent.lock().unwrap().len(), 2);
+        for (index, status) in statuses.iter().enumerate() {
+            let status = status.lock().unwrap().clone();
+            assert_eq!(status.landed_posts, 1);
+            assert_eq!(status.last_landed_signature, Some(b58(&sent[index][1..65])));
+        }
+    }
+
+    fn slot_of(post: &Post) -> Slot {
+        Slot {
+            value: post.value,
+            confidence: post.confidence,
+            publish_time: post.publish_time,
+            sequence: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slot_whose_source_is_down_does_not_hold_up_the_others() {
+        let chain = Chain::default();
+        two_slots(&chain, old(13_970_000, 60), old(6_100_000, 60));
+        let reporters = reporters(&chain, config()).await;
+        let mut passes = reporters.passes();
+        // The first slot's source is degraded, the second is fine.
+        let compute = |index: usize| async move {
+            Ok(Reading {
+                degraded: index == 0,
+                reasons: vec!["quorum: 1 of 4".into()],
+                ..fresh(61.0)
+            })
+        };
+        let results = reporters.step(&mut passes, &compute, &encode_slot).await;
+        assert!(results[0].is_err());
+        let post = results[1]
+            .as_ref()
+            .unwrap()
+            .expect("the healthy slot posts");
+        let sent = chain.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(contains(&sent[0], &encode_slot(1, &post).data));
+        let statuses = reporters.statuses();
+        let stopped = statuses[0].lock().unwrap().stopped.clone();
+        assert!(stopped.is_some_and(|reason| reason.contains("quorum")));
+        assert_eq!(statuses[1].lock().unwrap().stopped, None);
+        assert_eq!(
+            (
+                statuses[0].lock().unwrap().posts,
+                statuses[1].lock().unwrap().posts
+            ),
+            (0, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn one_loop_drives_every_slot_and_backs_off_only_the_failing_one() {
+        let chain = Chain::default();
+        two_slots(&chain, old(13_970_000, 60), old(6_100_000, 60));
+        let fast = ReporterConfig {
+            post_when_age_s: 1,
+            ..config()
+        };
+        let reporters = Arc::new(reporters(&chain, fast).await);
+        let statuses = reporters.statuses();
+        // The first slot's source never answers; the second always does.
+        // Nothing lands (the mock never changes the account), so the
+        // healthy slot is due again every second.
+        let compute = |index: usize| async move {
+            if index == 0 {
+                Err(anyhow!("HTTP 503"))
+            } else {
+                Ok(fresh(61.0))
+            }
+        };
+        let running = tokio::spawn(reporters.clone().run(compute, encode_slot));
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        running.abort();
+
+        let (down, healthy) = (
+            statuses[0].lock().unwrap().clone(),
+            statuses[1].lock().unwrap().clone(),
+        );
+        // On an idle machine the healthy slot posts at 0, 1, 2 and 3 s, and
+        // the failing one is tried at 0 s and again after its doubled wait
+        // of 2 s. The counts are compared, not pinned, so a busy machine
+        // does not fail the test.
+        assert!(healthy.posts >= 2, "the loop came back: {healthy:?}");
+        assert_eq!((healthy.errors, healthy.stopped.clone()), (0, None));
+        assert_eq!(down.posts, 0);
+        assert!(
+            down.errors >= 1 && down.errors < healthy.posts,
+            "backed off: {} tries against {} posts",
+            down.errors,
+            healthy.posts
+        );
+        assert!(down
+            .last_error
+            .is_some_and(|error| error.contains("HTTP 503")));
+        assert_eq!(chain.sent.lock().unwrap().len() as u64, healthy.posts);
+    }
+
+    #[tokio::test]
+    async fn no_slots_is_an_empty_loop_that_ends() {
+        let chain = Chain::default();
+        let url = chain.serve().await;
+        let key = Keypair::from_seed(&[7; 32]);
+        let none = Arc::new(Reporters::new(&url, &url, &key, &[], config()).unwrap());
+        assert!(none.is_empty() && none.statuses().is_empty());
+        let compute = |_: usize| async { Ok(fresh(1.0)) };
+        assert!(none
+            .step(&mut none.passes(), &compute, &encode_slot)
+            .await
+            .is_empty());
+        tokio::time::timeout(Duration::from_secs(1), none.run(compute, encode_slot))
+            .await
+            .expect("returns at once");
     }
 
     #[tokio::test]

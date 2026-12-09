@@ -275,6 +275,24 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 
 No React and nothing program-specific. `@solana/kit` 5.5.1 is a peer dependency.
 
+### Added in round 2
+
+Additions only; nothing above changed its name, signature or bytes.
+
+| Where | What |
+| --- | --- |
+| `rollup-kit::magicblock` | `Commit::commit_and_undelegate_with_action` (and its encoder, byte-checked against the official crate): hand an account back and run an action on mainnet after it. A test commits with the fee payer as the committed account |
+| `rollup-kit::per` | `crank::schedule_runs`: a crank that stops after a set number of runs |
+| `rollup-kit::reader` | `Reader::i32` |
+| `rollup-kit-test` | The real delegation program is looked for in `DLP_SO`, the calling repository's `target/deploy/dlp.so`, the kit's, then the copy shipped in the globally installed `@magicblock-labs/ephemeral-validator` package. `REQUIRE_REAL_DLP=1` turns a missing binary into a failure instead of a skip: set it in CI |
+| `feed-kit::client` | A `User-Agent` on every request (the keyless API answers 403 without one); `Client::with_header` for a proxy's token; `from_json` and `list_from_json` on `Pool`, `Token`, `Trade`, `TokenInfo`, `MarketChart`, `DerivativeTicker`, so fixtures decode without HTTP; typed `simple_prices` (several currencies), `onchain_pool_trades`, `onchain_token_info`, `market_chart`, `derivatives` |
+| `feed-kit::reporter` | `Reporters`: several slots in one loop, each in its own transaction, a failing slot backing off alone |
+| `feed-kit::solana` | `Keypair` is `Clone` and has `sign_message` (the private rollup's login signs a challenge) |
+| `rollup-kit-web` | `Data.i32`; `computeUnitLimit`, `computeUnitPrice`; `transferInstruction`; `topUp` and `topUpRentPoolPda` (the delegated fee payer top-up); `signForRelay`, `decodeRelayRequest`, `coSign` (fee payer other than the signer); `createMintInstructions`, `createAtaInstruction`, `mintToInstruction`; `sendSigned` |
+| `scripts/lib.mjs` | `createMint`, `createTokenAccount`, `mintTo` |
+
+Every feed-kit decoder is checked against the live API by `cargo test -p feed-kit --test live -- --ignored` (9 tests, passed on 10 Dec 2026 with a paid key).
+
 ## How Solana is used
 
 A program built on the kit keeps three kinds of account. Mainnet-only accounts hold configuration and outcomes. Delegated accounts are created on mainnet, handed to the delegation program in the same instruction, and written in the rollup; their state returns to mainnet only when the program schedules a commit. Ephemeral accounts exist only in the rollup. Sessions let a wallet sign once on mainnet and then act in the rollup without prompts, for the actions the program names.
