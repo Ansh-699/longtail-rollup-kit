@@ -776,6 +776,10 @@ mod tests {
             (system.address, system.is_signer, system.is_writable),
             (SYSTEM, false, false)
         );
+        assert_eq!(
+            system.owner.to_string(),
+            "NativeLoader1111111111111111111111111111111"
+        );
         assert_eq!(calls[0].accounts.len(), 2);
         // Each program's calls are read on their own.
         let calls = recorded_calls(&meta, &other);
