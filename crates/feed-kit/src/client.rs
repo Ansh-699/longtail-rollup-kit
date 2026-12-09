@@ -6,11 +6,13 @@
 //! Every attempt is taken from the [`Budget`]. Errors name the path and the
 //! status, never the URL, the response body or the key.
 //!
-//! `simple_price` and `coins_markets` are decoded from responses recorded
-//! from the live API (`tests/fixtures`). The `onchain_*` calls and
-//! `pool_ohlcv` need a key, so their decoders are written from the
-//! documented response shape and have only seen hand-written samples: treat
-//! them as unverified until a key exists.
+//! Every decoder is checked against the live API by the ignored tests in
+//! `tests/live.rs`, which assert that each lifted field is present. The
+//! fixtures in `tests/fixtures` have the API's shape and invented values:
+//! CoinGecko's terms do not allow its data to be stored.
+//!
+//! Each resource also decodes from JSON without a request (`from_json`,
+//! `list_from_json`), for a product's own fixtures or a proxy's response.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,8 +21,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
+use reqwest::header::{HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::budget::Budget;
@@ -29,6 +32,9 @@ use crate::plan::Plan;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const RETRIES: u32 = 3;
 const BACKOFF: Duration = Duration::from_secs(1);
+/// What every request names itself as. The keyless API answers 403 to a
+/// request with no `User-Agent`.
+pub const USER_AGENT: &str = concat!("feed-kit/", env!("CARGO_PKG_VERSION"));
 
 type Sleep = Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -38,16 +44,37 @@ pub struct Client {
     plan: Plan,
     budget: Arc<Budget>,
     sleep: Sleep,
+    /// Sent with every request, after the plan's own header.
+    headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 impl Client {
     pub fn new(plan: Plan, budget: Arc<Budget>) -> Result<Self> {
         Ok(Self {
-            http: reqwest::Client::builder().timeout(TIMEOUT).build()?,
+            http: reqwest::Client::builder()
+                .timeout(TIMEOUT)
+                .user_agent(USER_AGENT)
+                .build()?,
             plan,
             budget,
             sleep: Arc::new(|wait| Box::pin(tokio::time::sleep(wait))),
+            headers: vec![],
         })
+    }
+
+    /// Adds a header to every request: the service token of a proxy that
+    /// holds the key (point the plan at it with [`Plan::with_base`]), or
+    /// another `User-Agent`. Like the key, the value never reaches an error
+    /// or a log.
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self> {
+        let header = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| anyhow!("{name:?} is not a header name"))?;
+        // The value is not echoed: it may be a secret.
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| anyhow!("the value given for {header} cannot be sent as a header"))?;
+        value.set_sensitive(true);
+        self.headers.push((header, value));
+        Ok(self)
     }
 
     /// Replaces the wait between retries; tests record the waits instead of
@@ -82,6 +109,9 @@ impl Client {
                 .header("accept", "application/json");
             if let Some((name, key)) = self.plan.header() {
                 request = request.header(name, key);
+            }
+            for (name, value) in &self.headers {
+                request = request.header(name.clone(), value.clone());
             }
             let mut wait = BACKOFF * 2u32.pow(attempt);
             // `without_url`: a proxy base or a future keyed URL must not reach a log.
@@ -233,7 +263,7 @@ impl Client {
     ) -> Result<Vec<Candle>> {
         let path = format!("onchain/networks/{network}/pools/{pool}/ohlcv/{timeframe}");
         let (aggregate, limit) = (aggregate.to_string(), limit.to_string());
-        let document: Document<Resource> = self
+        let document: Value = self
             .get(
                 &path,
                 &[
@@ -243,27 +273,90 @@ impl Client {
                 ],
             )
             .await?;
-        let rows: Vec<[f64; 6]> = serde_json::from_value(
-            document
-                .data
-                .attributes
-                .get("ohlcv_list")
-                .cloned()
-                .unwrap_or(Value::Null),
-        )
-        .map_err(|error| anyhow!("CoinGecko {path}: unexpected candles: {error}"))?;
-        Ok(rows
-            .into_iter()
-            .map(|[time, open, high, low, close, volume]| Candle {
-                time: time as u64,
-                open,
-                high,
-                low,
-                close,
-                volume,
-            })
-            .collect())
+        Candle::list_from_json(&document)
+            .map_err(|error| anyhow!("CoinGecko {path}: unexpected candles: {error}"))
     }
+
+    /// `/simple/price` in several currencies at once (`&["usd", "inr"]`),
+    /// with 24 h volumes and the last update. Ids CoinGecko prices in none
+    /// of them are left out.
+    pub async fn simple_prices(
+        &self,
+        ids: &[&str],
+        vs: &[&str],
+    ) -> Result<HashMap<String, SimplePrices>> {
+        let (ids, currencies) = (ids.join(","), vs.join(","));
+        let raw: Value = self
+            .get(
+                "simple/price",
+                &[
+                    ("ids", &ids),
+                    ("vs_currencies", &currencies),
+                    ("include_24hr_vol", "true"),
+                    ("include_last_updated_at", "true"),
+                ],
+            )
+            .await?;
+        shaped("simple/price", parse_simple_prices(&raw, vs))
+    }
+
+    /// `/onchain/networks/{network}/pools/{pool}/trades`: the pool's last
+    /// trades of the past 24 hours, at most 300, newest first. `extra` adds
+    /// query parameters such as `("trade_volume_in_usd_greater_than",
+    /// "100")`.
+    pub async fn onchain_pool_trades(
+        &self,
+        network: &str,
+        pool: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<Trade>> {
+        let path = format!("onchain/networks/{network}/pools/{pool}/trades");
+        let document: Value = self.get(&path, extra).await?;
+        shaped(&path, Trade::list_from_json(&document))
+    }
+
+    /// `/onchain/networks/{network}/tokens/{token}/info`: what the token
+    /// is, rather than what it trades at.
+    pub async fn onchain_token_info(&self, network: &str, token: &str) -> Result<TokenInfo> {
+        let path = format!("onchain/networks/{network}/tokens/{token}/info");
+        let document: Value = self.get(&path, &[]).await?;
+        shaped(&path, TokenInfo::from_json(&document))
+    }
+
+    /// `/coins/{id}/market_chart`: price, market cap and volume history of
+    /// the last `days` days (`"1"`, `"30"`, `"max"`). CoinGecko picks the
+    /// spacing from the range (5 minutes, hourly, daily) unless `extra`
+    /// says `("interval", "daily")`.
+    pub async fn market_chart(
+        &self,
+        id: &str,
+        vs: &str,
+        days: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<MarketChart> {
+        let path = format!("coins/{id}/market_chart");
+        let mut query = vec![("vs_currency", vs), ("days", days)];
+        query.extend_from_slice(extra);
+        let document: Value = self.get(&path, &query).await?;
+        shaped(&path, MarketChart::from_json(&document))
+    }
+
+    /// `/derivatives`: one page of the derivatives tickers CoinGecko lists,
+    /// perpetuals and dated futures of all venues. The API sends 100 rows a
+    /// page unless asked; it accepted `per_page` 250 and refused 1,000 (9 Dec
+    /// 2026), and that day the first 250 rows were all perpetuals. A caller
+    /// that wants an asset's whole market reads pages until one comes back
+    /// short.
+    pub async fn derivatives(&self, per_page: u32, page: u32) -> Result<Vec<DerivativeTicker>> {
+        let (per_page, page) = (per_page.to_string(), page.to_string());
+        self.get("derivatives", &[("per_page", &per_page), ("page", &page)])
+            .await
+    }
+}
+
+/// An error of a decoder as an error of the call it decoded for.
+fn shaped<T>(path: &str, decoded: Result<T>) -> Result<T> {
+    decoded.map_err(|error| anyhow!("CoinGecko {path}: unexpected response: {error}"))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,6 +389,45 @@ pub fn parse_simple_price(
             ))
         })
         .collect()
+}
+
+/// One id of a `/simple/price` response asked for in several currencies.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SimplePrices {
+    /// Price by currency (`"usd"`), for the currencies it is positive in.
+    pub prices: HashMap<String, f64>,
+    /// 24 h volume by currency.
+    pub volumes_24h: HashMap<String, f64>,
+    /// Unix seconds of CoinGecko's last update of these prices.
+    pub last_updated_at: Option<u64>,
+}
+
+/// The rows of a `/simple/price` response that carry a positive price in at
+/// least one of `vs`.
+pub fn parse_simple_prices(raw: &Value, vs: &[&str]) -> Result<HashMap<String, SimplePrices>> {
+    let rows = raw
+        .as_object()
+        .ok_or_else(|| anyhow!("simple/price is an object of ids"))?;
+    let mut out = HashMap::new();
+    for (id, row) in rows {
+        let positive = |value: &Value| value.as_f64().filter(|n| n.is_finite() && *n > 0.0);
+        let mut entry = SimplePrices {
+            last_updated_at: row["last_updated_at"].as_u64(),
+            ..SimplePrices::default()
+        };
+        for currency in vs {
+            if let Some(price) = positive(&row[*currency]) {
+                entry.prices.insert(currency.to_string(), price);
+            }
+            if let Some(volume) = row[format!("{currency}_24h_vol")].as_f64() {
+                entry.volumes_24h.insert(currency.to_string(), volume);
+            }
+        }
+        if !entry.prices.is_empty() {
+            out.insert(id.clone(), entry);
+        }
+    }
+    Ok(out)
 }
 
 pub enum MarketsFilter<'a> {
@@ -335,6 +467,27 @@ struct Resource {
     attributes: Value,
     #[serde(default)]
     relationships: Value,
+}
+
+/// One resource: `{ id, attributes, relationships }`, bare or as the
+/// `data` of a document. Anything without `attributes` is refused, so a
+/// wrong shape is an error and not a value with every field empty.
+fn resource(value: &Value) -> Result<Resource> {
+    let value = value.get("data").unwrap_or(value);
+    if !value["attributes"].is_object() {
+        bail!("a resource is a JSON object with `attributes`");
+    }
+    Ok(serde_json::from_value(value.clone())?)
+}
+
+/// The resources of a document: `{ "data": [..] }`, `{ "data": {..} }` or
+/// a bare array.
+fn resources(document: &Value) -> Result<Vec<Resource>> {
+    match (document, &document["data"]) {
+        (Value::Array(rows), _) | (_, Value::Array(rows)) => rows.iter().map(resource).collect(),
+        (_, one @ Value::Object(_)) => Ok(vec![resource(one)?]),
+        _ => bail!("the document has no `data`"),
+    }
 }
 
 /// A number the onchain API sends as a string, a number or null.
@@ -380,6 +533,18 @@ pub struct Pool {
     pub volume_usd_h24: Option<f64>,
     /// Everything the API sent, for fields not lifted out above.
     pub attributes: Value,
+}
+
+impl Pool {
+    /// One pool from its JSON resource, without a request.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        resource(value).map(Self::from)
+    }
+
+    /// The pools of a response document.
+    pub fn list_from_json(document: &Value) -> Result<Vec<Self>> {
+        Ok(resources(document)?.into_iter().map(Self::from).collect())
+    }
 }
 
 impl From<Resource> for Pool {
@@ -430,6 +595,18 @@ pub struct Token {
     pub attributes: Value,
 }
 
+impl Token {
+    /// One token from its JSON resource, without a request.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        resource(value).map(Self::from)
+    }
+
+    /// The tokens of a response document.
+    pub fn list_from_json(document: &Value) -> Result<Vec<Self>> {
+        Ok(resources(document)?.into_iter().map(Self::from).collect())
+    }
+}
+
 impl From<Resource> for Token {
     fn from(resource: Resource) -> Self {
         let a = &resource.attributes;
@@ -466,6 +643,259 @@ pub struct Candle {
     pub low: f64,
     pub close: f64,
     pub volume: f64,
+}
+
+impl Candle {
+    /// The candles of an OHLCV response document
+    /// (`data.attributes.ohlcv_list`), in the order the API sent them.
+    pub fn list_from_json(document: &Value) -> Result<Vec<Self>> {
+        let rows: Vec<[f64; 6]> =
+            serde_json::from_value(document["data"]["attributes"]["ohlcv_list"].clone())?;
+        Ok(rows
+            .into_iter()
+            .map(|[time, open, high, low, close, volume]| Candle {
+                time: time as u64,
+                open,
+                high,
+                low,
+                close,
+                volume,
+            })
+            .collect())
+    }
+}
+
+/// One swap in a pool, as `.../pools/{pool}/trades` lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trade {
+    pub tx_hash: Option<String>,
+    /// The wallet that sent the transaction.
+    pub tx_from: Option<String>,
+    pub block_number: Option<u64>,
+    /// RFC 3339; see [`unix_from_rfc3339`].
+    pub block_timestamp: Option<String>,
+    /// `"buy"` or `"sell"`, as the API labels the trade.
+    pub kind: Option<String>,
+    /// Token addresses: what the trader gave and what they got.
+    pub from_token: Option<String>,
+    pub to_token: Option<String>,
+    /// Whole tokens, not atoms.
+    pub from_amount: Option<f64>,
+    pub to_amount: Option<f64>,
+    /// The dollar price each token changed hands at.
+    pub price_from_usd: Option<f64>,
+    pub price_to_usd: Option<f64>,
+    pub volume_usd: Option<f64>,
+    /// The API's own flag for a trade far from the pool's price.
+    pub is_anomalous: Option<bool>,
+    /// Everything the API sent, for fields not lifted out above.
+    pub attributes: Value,
+}
+
+impl Trade {
+    /// One trade from its JSON resource, without a request.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        resource(value).map(Self::from)
+    }
+
+    /// The trades of a response document.
+    pub fn list_from_json(document: &Value) -> Result<Vec<Self>> {
+        Ok(resources(document)?.into_iter().map(Self::from).collect())
+    }
+}
+
+impl From<Resource> for Trade {
+    fn from(resource: Resource) -> Self {
+        let a = &resource.attributes;
+        Self {
+            tx_hash: text(&a["tx_hash"]),
+            tx_from: text(&a["tx_from_address"]),
+            block_number: a["block_number"].as_u64(),
+            block_timestamp: text(&a["block_timestamp"]),
+            kind: text(&a["kind"]),
+            from_token: text(&a["from_token_address"]),
+            to_token: text(&a["to_token_address"]),
+            from_amount: number(&a["from_token_amount"]),
+            to_amount: number(&a["to_token_amount"]),
+            price_from_usd: number(&a["price_from_in_usd"]),
+            price_to_usd: number(&a["price_to_in_usd"]),
+            volume_usd: number(&a["volume_in_usd"]),
+            is_anomalous: a["is_anomalous"].as_bool(),
+            attributes: resource.attributes,
+        }
+    }
+}
+
+/// What a token is, as `.../tokens/{token}/info` describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenInfo {
+    pub address: String,
+    pub name: Option<String>,
+    pub symbol: Option<String>,
+    pub decimals: Option<u32>,
+    /// CoinGecko's coin id, when the token is listed there.
+    pub coingecko_coin_id: Option<String>,
+    pub image_url: Option<String>,
+    pub categories: Vec<String>,
+    /// GeckoTerminal's score, 0 to 100.
+    pub gt_score: Option<f64>,
+    pub holders: Option<u64>,
+    /// `"yes"` or `"no"`: whether someone can still mint the token.
+    pub mint_authority: Option<String>,
+    /// `"yes"` or `"no"`: whether someone can freeze a holder's account.
+    pub freeze_authority: Option<String>,
+    /// Everything the API sent, for fields not lifted out above.
+    pub attributes: Value,
+}
+
+impl TokenInfo {
+    /// From the JSON resource or the response document, without a request.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        resource(value).map(Self::from)
+    }
+
+    /// Whether the token's accounts can be frozen; `None` when the API did
+    /// not say, which a careful caller treats as yes.
+    pub fn can_freeze(&self) -> Option<bool> {
+        yes_no(self.freeze_authority.as_deref())
+    }
+
+    /// Whether more of the token can be minted; `None` when the API did not
+    /// say.
+    pub fn can_mint(&self) -> Option<bool> {
+        yes_no(self.mint_authority.as_deref())
+    }
+}
+
+fn yes_no(answer: Option<&str>) -> Option<bool> {
+    match answer? {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+impl From<Resource> for TokenInfo {
+    fn from(resource: Resource) -> Self {
+        let a = &resource.attributes;
+        Self {
+            address: text(&a["address"]).unwrap_or_default(),
+            name: text(&a["name"]),
+            symbol: text(&a["symbol"]),
+            decimals: a["decimals"].as_u64().map(|d| d as u32),
+            coingecko_coin_id: text(&a["coingecko_coin_id"]),
+            image_url: text(&a["image_url"]),
+            categories: a["categories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(text)
+                .collect(),
+            gt_score: number(&a["gt_score"]),
+            holders: a["holders"]["count"].as_u64(),
+            mint_authority: text(&a["mint_authority"]),
+            freeze_authority: text(&a["freeze_authority"]),
+            attributes: resource.attributes,
+        }
+    }
+}
+
+/// `/coins/{id}/market_chart`: three series of `(milliseconds, value)`,
+/// oldest first. Rows CoinGecko sent without a number are dropped.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarketChart {
+    pub prices: Vec<(f64, f64)>,
+    pub market_caps: Vec<(f64, f64)>,
+    pub total_volumes: Vec<(f64, f64)>,
+}
+
+impl MarketChart {
+    /// From the response document, without a request.
+    pub fn from_json(document: &Value) -> Result<Self> {
+        let series = |name: &str| -> Result<Vec<(f64, f64)>> {
+            let rows = document[name]
+                .as_array()
+                .ok_or_else(|| anyhow!("market_chart has no `{name}`"))?;
+            Ok(rows
+                .iter()
+                .filter_map(|row| Some((row[0].as_f64()?, number(&row[1])?)))
+                .collect())
+        };
+        Ok(Self {
+            prices: series("prices")?,
+            market_caps: series("market_caps")?,
+            total_volumes: series("total_volumes")?,
+        })
+    }
+
+    /// Unix seconds and prices, without the rows that have no positive
+    /// price.
+    pub fn bars(&self) -> (Vec<i64>, Vec<f64>) {
+        self.prices
+            .iter()
+            .filter(|(_, price)| *price > 0.0)
+            .map(|(ms, price)| ((ms / 1000.0) as i64, *price))
+            .unzip()
+    }
+}
+
+/// A field that is a number, a numeric string or null, as `/derivatives`
+/// mixes them.
+fn lenient<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(number(&Value::deserialize(deserializer)?))
+}
+
+fn lenient_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(lenient(deserializer)?
+        .filter(|seconds| *seconds >= 0.0)
+        .map(|seconds| seconds as u64))
+}
+
+/// One row of `/derivatives`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DerivativeTicker {
+    /// The venue, by name and by CoinGecko's exchange id.
+    pub market: Option<String>,
+    pub exchange_id: Option<String>,
+    pub symbol: Option<String>,
+    /// The underlying, as the venue's index names it (`"BTC"`), and as
+    /// CoinGecko's coin id (`"bitcoin"`) when it is a listed coin.
+    pub index_id: Option<String>,
+    pub coin_id: Option<String>,
+    /// `"perpetual"` or `"futures"`.
+    pub contract_type: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub price: Option<f64>,
+    /// The index price the contract tracks.
+    #[serde(default, deserialize_with = "lenient")]
+    pub index: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub basis: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub spread: Option<f64>,
+    /// Percent per funding interval of the venue.
+    #[serde(default, deserialize_with = "lenient")]
+    pub funding_rate: Option<f64>,
+    /// Dollars.
+    #[serde(default, deserialize_with = "lenient")]
+    pub open_interest: Option<f64>,
+    /// Dollars.
+    #[serde(default, deserialize_with = "lenient")]
+    pub volume_24h: Option<f64>,
+    /// Unix seconds.
+    #[serde(default, deserialize_with = "lenient_seconds")]
+    pub last_traded_at: Option<u64>,
+    /// Unix seconds; `None` for a perpetual. No dated future was among the
+    /// rows the live test read, so the type of a set value is an assumption.
+    #[serde(default, deserialize_with = "lenient_seconds")]
+    pub expired_at: Option<u64>,
+}
+
+impl DerivativeTicker {
+    /// The rows of a `/derivatives` response, without a request.
+    pub fn list_from_json(document: &Value) -> Result<Vec<Self>> {
+        Ok(serde_json::from_value(document.clone())?)
+    }
 }
 
 /// Unix seconds of an RFC 3339 UTC timestamp (`2026-12-09T12:41:49.000Z`),

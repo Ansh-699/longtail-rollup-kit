@@ -1,0 +1,23 @@
+{
+  "thin-token": {
+    "usd": 0.0000213,
+    "usd_24h_vol": 4310.77,
+    "inr": 0.00181,
+    "inr_24h_vol": 366415.45,
+    "last_updated_at": 1796817600
+  },
+  "sample-stock-token": {
+    "usd": 140.25,
+    "usd_24h_vol": 4250000.5,
+    "inr": 11921.25,
+    "inr_24h_vol": 361250042.5,
+    "last_updated_at": 1796817590
+  },
+  "sample-dollar": {
+    "usd": 1.0,
+    "usd_24h_vol": 9000000000.0,
+    "inr": 85.0,
+    "inr_24h_vol": 765000000000.0,
+    "last_updated_at": 1796817595
+  }
+}

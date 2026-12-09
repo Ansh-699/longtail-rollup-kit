@@ -1,0 +1,67 @@
+{
+  "data": [
+    {
+      "id": "solana_300000003_SampleTx3333333333333333333333333333333333333333333333333333333333333333333333333333333_1_0_1796817600",
+      "type": "trade",
+      "attributes": {
+        "block_number": 300000003,
+        "tx_hash": "SampleTx3333333333333333333333333333333333333333333333333333333333333333333333333333333",
+        "tx_from_address": "Trader11111111111111111111111111111111111111",
+        "from_token_amount": "5000000.0",
+        "to_token_amount": "1.6",
+        "price_from_in_currency_token": "0.00000032",
+        "price_to_in_currency_token": "1.0",
+        "price_from_in_usd": "0.00002",
+        "price_to_in_usd": "62.5",
+        "block_timestamp": "2026-12-09T12:00:00Z",
+        "kind": "sell",
+        "volume_in_usd": "100.0",
+        "from_token_address": "Thin111111111111111111111111111111111111111",
+        "to_token_address": "So11111111111111111111111111111111111111112",
+        "is_anomalous": false
+      }
+    },
+    {
+      "id": "solana_300000002_SampleTx2222222222222222222222222222222222222222222222222222222222222222222222222222222_1_0_1796817540",
+      "type": "trade",
+      "attributes": {
+        "block_number": 300000002,
+        "tx_hash": "SampleTx2222222222222222222222222222222222222222222222222222222222222222222222222222222",
+        "tx_from_address": "Trader22222222222222222222222222222222222222",
+        "from_token_amount": "0.4",
+        "to_token_amount": "1190476.19",
+        "price_from_in_currency_token": "1.0",
+        "price_to_in_currency_token": "0.000000336",
+        "price_from_in_usd": "62.5",
+        "price_to_in_usd": "0.000021",
+        "block_timestamp": "2026-12-09T11:59:00Z",
+        "kind": "buy",
+        "volume_in_usd": "25.0",
+        "from_token_address": "So11111111111111111111111111111111111111112",
+        "to_token_address": "Thin111111111111111111111111111111111111111",
+        "is_anomalous": false
+      }
+    },
+    {
+      "id": "solana_300000001_SampleTx1111111111111111111111111111111111111111111111111111111111111111111111111111111_1_0_1796817480",
+      "type": "trade",
+      "attributes": {
+        "block_number": 300000001,
+        "tx_hash": "SampleTx1111111111111111111111111111111111111111111111111111111111111111111111111111111",
+        "tx_from_address": "Trader11111111111111111111111111111111111111",
+        "from_token_amount": "1000.0",
+        "to_token_amount": "0.0000016",
+        "price_from_in_currency_token": "0.0000000016",
+        "price_to_in_currency_token": "1.0",
+        "price_from_in_usd": "0.0000001",
+        "price_to_in_usd": "62.5",
+        "block_timestamp": "2026-12-09T11:58:00Z",
+        "kind": "sell",
+        "volume_in_usd": "0.0001",
+        "from_token_address": "Thin111111111111111111111111111111111111111",
+        "to_token_address": "So11111111111111111111111111111111111111112",
+        "is_anomalous": true
+      }
+    }
+  ]
+}

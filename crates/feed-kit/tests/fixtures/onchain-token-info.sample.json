@@ -1,0 +1,43 @@
+{
+  "data": {
+    "id": "solana_Thin111111111111111111111111111111111111111",
+    "type": "token",
+    "attributes": {
+      "address": "Thin111111111111111111111111111111111111111",
+      "name": "Thin Token",
+      "symbol": "THIN",
+      "decimals": 6,
+      "image_url": "https://example.invalid/coins/images/3/large/thin.png?1700000002",
+      "image": {
+        "thumb": "https://example.invalid/coins/images/3/thumb/thin.png?1700000002",
+        "small": "https://example.invalid/coins/images/3/small/thin.png?1700000002",
+        "large": "https://example.invalid/coins/images/3/large/thin.png?1700000002"
+      },
+      "banner_image_url": null,
+      "coingecko_coin_id": "thin-token",
+      "websites": ["https://example.invalid"],
+      "description": "An invented token for tests.",
+      "discord_url": "https://example.invalid/discord",
+      "farcaster_url": null,
+      "zora_url": null,
+      "telegram_handle": null,
+      "twitter_handle": "thin_token",
+      "categories": ["Meme"],
+      "gt_category_ids": ["meme"],
+      "gt_score": 61.5,
+      "gt_score_details": { "pool": 70.0, "transaction": 55.5, "creation": 50.0, "info": 80.0, "holders": 45.25 },
+      "gt_verified": false,
+      "holders": {
+        "count": 1234,
+        "distribution_percentage": { "top_10": "41.5", "11_20": "9.25", "21_40": "8.0", "rest": "41.25" },
+        "last_updated": "2026-12-09T11:00:00Z"
+      },
+      "mint_authority": "no",
+      "freeze_authority": "yes",
+      "is_honeypot": "unknown",
+      "is_nsfw": false,
+      "developer_address": null,
+      "developer_holding_percentage": null
+    }
+  }
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "market": "Sample Exchange (Futures)", "exchange_id": "sample_futures", "symbol": "MAJUSDT",
+    "index_id": "MAJ", "coin_id": "sample-major", "rwa_id": null,
+    "price": "50010.5", "price_percentage_change_24h": 2.25, "contract_type": "perpetual",
+    "index": 50000.0, "basis": 0.021, "spread": 0.01, "funding_rate": 0.01,
+    "open_interest": 9000000000.0, "volume_24h": 12000000000.5,
+    "last_traded_at": 1796817600, "expired_at": null
+  },
+  {
+    "market": "Another Venue", "exchange_id": "another_venue", "symbol": "MIN-PERP",
+    "index_id": "MIN", "coin_id": "sample-minor", "rwa_id": null,
+    "price": "62.45", "price_percentage_change_24h": -1.5, "contract_type": "perpetual",
+    "index": 62.5, "basis": -0.08, "spread": 0.02, "funding_rate": -0.004,
+    "open_interest": 300000000.0, "volume_24h": 450000000.0,
+    "last_traded_at": 1796817590, "expired_at": null
+  },
+  {
+    "market": "Thin Venue", "exchange_id": "thin_venue", "symbol": "MINUSD",
+    "index_id": "MIN", "coin_id": null, "rwa_id": null,
+    "price": null, "price_percentage_change_24h": null, "contract_type": "perpetual",
+    "index": null, "basis": null, "spread": null, "funding_rate": null,
+    "open_interest": null, "volume_24h": null,
+    "last_traded_at": null, "expired_at": null
+  }
+]

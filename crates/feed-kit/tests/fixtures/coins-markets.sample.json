@@ -1,0 +1,28 @@
+[
+  {
+    "id": "sample-major", "symbol": "maj", "name": "Sample Major",
+    "image": "https://example.invalid/coins/images/1/large/major.png?1700000000",
+    "current_price": 50000, "market_cap": 1000000000000, "market_cap_rank": 1,
+    "fully_diluted_valuation": 1050000000000, "total_volume": 30000000000,
+    "high_24h": 50500, "low_24h": 48900, "price_change_24h": 1100.25,
+    "price_change_percentage_24h": 2.25, "market_cap_change_24h": 22000000000,
+    "market_cap_change_percentage_24h": 2.249, "circulating_supply": 20000000.5,
+    "total_supply": 20000000.5, "max_supply": 21000000.0, "ath": 120000,
+    "ath_change_percentage": -58.33333, "ath_date": "2025-10-01T10:00:00.000Z",
+    "atl": 60.5, "atl_change_percentage": 82544.6281, "atl_date": "2013-07-01T16:00:00.000Z",
+    "roi": null, "last_updated": "2026-12-09T12:00:00.000Z"
+  },
+  {
+    "id": "sample-minor", "symbol": "min", "name": "Sample Minor",
+    "image": "https://example.invalid/coins/images/2/large/minor.png?1700000001",
+    "current_price": 62.5, "market_cap": 37000000000, "market_cap_rank": 7,
+    "fully_diluted_valuation": 40000000000, "total_volume": 2900000000,
+    "high_24h": 63.25, "low_24h": 60.75, "price_change_24h": 1.5,
+    "price_change_percentage_24h": 2.45902, "market_cap_change_24h": 890000000,
+    "market_cap_change_percentage_24h": 2.46468, "circulating_supply": 592000000.25,
+    "total_supply": 640000000.75, "max_supply": null, "ath": 290.5,
+    "ath_change_percentage": -78.48537, "ath_date": "2025-01-15T03:00:00.000Z",
+    "atl": 0.5, "atl_change_percentage": 12400.0, "atl_date": "2020-05-10T11:00:00.000Z",
+    "roi": null, "last_updated": "2026-12-09T12:00:30.000Z"
+  }
+]
