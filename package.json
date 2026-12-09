@@ -1,0 +1,43 @@
+{
+  "name": "rollup-kit-web",
+  "version": "0.1.0",
+  "description": "Client plumbing for programs built on rollup-kit: transactions, account decoding, session keys, signer adapters",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.10.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./scripts": "./scripts/lib.mjs"
+  },
+  "files": [
+    "dist",
+    "scripts/lib.mjs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:secrets": "bash scripts/secret-scan.sh",
+    "build:counter": "cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
+    "generate:fixtures": "pnpm run build:counter && GENERATE_FIXTURES=1 cargo test -p counter --features runtime-tests --test abi_fixtures",
+    "check:fixtures": "pnpm run build:counter && cargo test -p counter --features runtime-tests --test abi_fixtures"
+  },
+  "peerDependencies": {
+    "@solana/kit": "^5.5.1"
+  },
+  "devDependencies": {
+    "@solana/kit": "5.5.1",
+    "@types/node": "24.10.1",
+    "typescript": "5.8.3",
+    "vitest": "5.0.1"
+  }
+}

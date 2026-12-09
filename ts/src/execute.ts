@@ -1,0 +1,114 @@
+/** Build a transaction, have a wallet sign it, send it, and wait until the cluster confirms. */
+import {
+  address,
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createTransactionMessage,
+  getTransactionEncoder,
+  pipe,
+  setTransactionMessageFeePayer,
+  setTransactionMessageLifetimeUsingBlockhash,
+  type Instruction,
+  type Rpc,
+  type SolanaRpcApi,
+} from "@solana/kit";
+
+export type SolanaChain = "solana:devnet" | "solana:mainnet";
+
+/** Anything that can sign a serialized transaction: a wallet, an embedded wallet, a session key. */
+export interface SigningWallet {
+  /** `null` until the wallet is ready. */
+  address: string | null;
+  signTransaction(bytes: Uint8Array, chain?: SolanaChain): Promise<Uint8Array>;
+}
+
+export class TxFailure extends Error {
+  readonly signature?: string;
+  constructor(message: string, signature?: string) {
+    super(message);
+    this.name = "TxFailure";
+    this.signature = signature;
+  }
+}
+
+export interface Executed {
+  signature: string;
+  /** Send to confirmed, as seen by this client. */
+  ms: number;
+}
+
+export interface ExecuteOptions {
+  /** Passed to the wallet so it simulates against the right cluster. */
+  chain?: SolanaChain;
+  /** Turns a transaction error or its logs into a sentence; return `null` to fall back to the raw error. */
+  explain?: (failure: unknown) => string | null;
+  /** Poll interval. */
+  pollMs?: number;
+  /** Send the same bytes again after this many polls without a status. */
+  resendEvery?: number;
+  /** Give up after this long. */
+  timeoutMs?: number;
+}
+
+type KitRpc = Rpc<SolanaRpcApi>;
+
+const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+const json = (value: unknown) => JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+
+/** The unsigned wire transaction (version 0) the wallet is asked to sign. */
+export async function buildTransaction(rpc: KitRpc, feePayer: string, instructions: readonly Instruction[]): Promise<Uint8Array> {
+  const { value: blockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayer(address(feePayer), m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(blockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  return new Uint8Array(getTransactionEncoder().encode(compileTransaction(message)));
+}
+
+async function failureOf(rpc: KitRpc, signature: string, err: unknown, explain: ExecuteOptions["explain"]): Promise<string> {
+  const fromErr = explain?.(err);
+  if (fromErr) return fromErr;
+  try {
+    const tx = await rpc.getTransaction(signature as never, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send();
+    const fromLogs = explain?.((tx?.meta?.logMessages ?? []).join("\n"));
+    if (fromLogs) return fromLogs;
+  } catch {
+    // The transaction failed either way; fall through to the raw error.
+  }
+  return `The transaction failed: ${json(err)}`;
+}
+
+/**
+ * Builds the transaction, has `wallet` sign it, sends it with preflight
+ * skipped and polls until it is confirmed. While the cluster has not seen
+ * it, the same signed bytes are sent again: RPC nodes sometimes accept a
+ * transaction and never forward it, and resending the same bytes is safe.
+ */
+export async function execute(rpc: KitRpc, wallet: SigningWallet, instructions: readonly Instruction[], options: ExecuteOptions = {}): Promise<Executed> {
+  const { chain = "solana:devnet", pollMs = 100, resendEvery = 20, timeoutMs = 30_000 } = options;
+  if (!wallet.address) throw new TxFailure("The wallet is not ready to sign yet.");
+  const unsigned = await buildTransaction(rpc, wallet.address, instructions);
+  const signed = await wallet.signTransaction(unsigned, chain);
+  const started = performance.now();
+  const wire = toBase64(signed) as never;
+  const signature = await rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send();
+  const polls = Math.ceil(timeoutMs / pollMs);
+  for (let i = 0; i < polls; i++) {
+    if (i % resendEvery === resendEvery - 1) {
+      void rpc
+        .sendTransaction(wire, { encoding: "base64", skipPreflight: true })
+        .send()
+        .catch(() => undefined);
+    }
+    const { value } = await rpc.getSignatureStatuses([signature]).send();
+    const status = value[0];
+    if (status?.err) throw new TxFailure(await failureOf(rpc, signature, status.err, options.explain), signature);
+    if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
+      return { signature, ms: Math.round(performance.now() - started) };
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  throw new TxFailure(`The transaction was not confirmed within ${Math.round(timeoutMs / 1000)} seconds.`, signature);
+}

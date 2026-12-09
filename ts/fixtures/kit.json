@@ -1,0 +1,50 @@
+{
+  "programId": "8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX",
+  "errors": {
+    "InvalidInstruction": 27392,
+    "InvalidAccount": 27393,
+    "AlreadyInitialized": 27394,
+    "ArithmeticOverflow": 27395,
+    "Unauthorized": 27396,
+    "MagicBlockInvalidAccount": 27397,
+    "InvalidValue": 27398,
+    "ConfidenceTooWide": 27399,
+    "StalePost": 27400,
+    "MoveTooLarge": 27401
+  },
+  "layouts": {
+    "Session": {"size": 104, "fields": {"actions": 10, "owner": 16, "key": 48, "expires_at": 80}},
+    "Slot": {"size": 32, "fields": {"value": 0, "confidence": 8, "publish_time": 16, "sequence": 24}}
+  },
+  "inputs": {"owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "sessionKey": "2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr", "validator": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx", "mint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR", "expiresAt": "1003600", "actions": 1, "openSessionOpcode": 10, "closeSessionOpcode": 11, "openOpcode": 1, "settleOpcode": 5},
+  "pdas": {
+    "config": "CrRwYF2QEtuWivFF8zDYXBJjS5mehB6K5r9dKaMZcdPy",
+    "sponsor": "ArVZX8ohz3MB5EogjguWskqpRnT9P23XNHdcGei7ZF3k",
+    "counter": "FtrugwoNWmKj5aLE4zHXp2XMtpUcZoL36Xg7P99mchX4",
+    "tally": "BBeZeGVhWgyyJLsesg4tmoAHyzWZmZXaD3aMhu27XmZN",
+    "session": "3MoPjsonvnH8y8efpzc3XP43e7U8CWkaTSQgjhXoTKEg",
+    "delegationBuffer": "8cDcMVoaATfLEY1PcE6TojLYQLdUKDibKcdhUYowGdRP",
+    "delegationRecord": "9zWzjBvVvYZVGLLF9aE4jYGw2ySq5X8SASErhxhA2Yi4",
+    "delegationMetadata": "APV5QeqoCFbGztp74uosYEczKScuzZ2SPjBssHhPcM6j",
+    "feeVault": "AQwKYnVUpu71FmXDtXropwboUvmBUhQ3MbujUHQ42kmu",
+    "actionEscrow": "3TSLq7eeM5zmLF5TtjrtcLBvdAc42PwEdikqBXSorvs2",
+    "ata": "GMWTJzmk4A4qknygBd7iyyy79gWYyJGk52isk4tCufrW",
+    "delegationProgram": "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh",
+    "magicProgram": "Magic11111111111111111111111111111111111111",
+    "magicContext": "MagicContext1111111111111111111111111111111",
+    "magicVault": "MagicVau1t999999999999999999999999999999999",
+    "systemProgram": "11111111111111111111111111111111",
+    "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "ataProgram": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+  },
+  "samples": {
+    "session": {"hex": "524b534553534e5f01ff01000000000066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a151515151515151515151515151515151515151515151515151515151515151550500f000000000000000000000000000000000000000000", "values": {"owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "key": "2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr", "expiresAt": "1003600", "actions": 1}},
+    "board": {"hex": "435452424f41524401ff0000000000001027000000000000000000000000000041420f00000000000100000000000000", "slotOffset": 16, "values": {"value": "10000", "confidence": "0", "publishTime": "1000001", "sequence": "1"}}
+  },
+  "instructions": [
+    {"name": "open", "data": "01", "accounts": [["7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", true, true], ["CrRwYF2QEtuWivFF8zDYXBJjS5mehB6K5r9dKaMZcdPy", false, false], ["FtrugwoNWmKj5aLE4zHXp2XMtpUcZoL36Xg7P99mchX4", false, true], ["BBeZeGVhWgyyJLsesg4tmoAHyzWZmZXaD3aMhu27XmZN", false, true], ["11111111111111111111111111111111", false, false], ["8cDcMVoaATfLEY1PcE6TojLYQLdUKDibKcdhUYowGdRP", false, true], ["9zWzjBvVvYZVGLLF9aE4jYGw2ySq5X8SASErhxhA2Yi4", false, true], ["APV5QeqoCFbGztp74uosYEczKScuzZ2SPjBssHhPcM6j", false, true], ["DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh", false, false], ["8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX", false, false]]},
+    {"name": "openSession", "data": "0a151515151515151515151515151515151515151515151515151515151515151550500f000000000001", "accounts": [["7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", true, true], ["3MoPjsonvnH8y8efpzc3XP43e7U8CWkaTSQgjhXoTKEg", false, true], ["11111111111111111111111111111111", false, false]]},
+    {"name": "settle", "data": "05", "accounts": [["7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", true, false], ["CrRwYF2QEtuWivFF8zDYXBJjS5mehB6K5r9dKaMZcdPy", false, false], ["FtrugwoNWmKj5aLE4zHXp2XMtpUcZoL36Xg7P99mchX4", false, true], ["ArVZX8ohz3MB5EogjguWskqpRnT9P23XNHdcGei7ZF3k", false, true], ["BBeZeGVhWgyyJLsesg4tmoAHyzWZmZXaD3aMhu27XmZN", false, false], ["MagicContext1111111111111111111111111111111", false, true], ["AQwKYnVUpu71FmXDtXropwboUvmBUhQ3MbujUHQ42kmu", false, true], ["Magic11111111111111111111111111111111111111", false, false]]},
+    {"name": "closeSession", "data": "0b", "accounts": [["7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", true, true], ["3MoPjsonvnH8y8efpzc3XP43e7U8CWkaTSQgjhXoTKEg", false, true]]}
+  ]
+}
