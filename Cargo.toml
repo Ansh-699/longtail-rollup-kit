@@ -5,6 +5,7 @@ members = [
     "crates/rollup-kit-test",
     "crates/rollup-kit-test/mocks/dlp",
     "crates/rollup-kit-test/mocks/magic",
+    "examples/counter",
 ]
 
 # Same release profile as Equinox, so SBF artifacts of shared dependencies
