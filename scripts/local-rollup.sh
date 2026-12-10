@@ -145,7 +145,9 @@ stop() {
   for pid in "$@"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
 }
 cleanup() {
-  [ -n "${watchdog:-}" ] && kill "$watchdog" 2>/dev/null
+  # Ending the watchdog's sleep ends its loop (SIGPIPE: bash reports no
+  # job killed by it).
+  [ -n "${watchdog:-}" ] && pkill -PIPE -P "$watchdog" 2>/dev/null
   stop ${command_pid:+"$command_pid"} ${pids[@]+"${pids[@]}"}
   rm -rf "$dir/l1" "$dir/er" "$dir/cranker.json"
   # Say what is left, so callers need not hunt with pgrep.
@@ -249,7 +251,8 @@ run_started=$SECONDS
 setsid "$@" 9>&- <&0 &
 command_pid=$!
 (
-  while sleep 5; do
+  exec 9>&-
+  while sleep 2; do
     [ "$(free_mb)" -ge "$floor_mb" ] && continue
     echo "local-rollup: $(free_mb) MB free under $dir after $((SECONDS - run_started)) s, under the $floor_mb MB floor: stopping the run before the disk fills (exit 74)" >&2
     touch "$dir/stopped-for-disk"
