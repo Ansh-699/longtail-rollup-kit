@@ -13,7 +13,12 @@
 //!   other caller.
 //! * `Draw` asks the VRF program for randomness; `OnDraw` takes the callback
 //!   and refuses any other caller.
-//! * `OpenTokenAccount` opens an ephemeral token account owned by the book.
+//! * `OpenTokenAccount`, `DelegateTokenAccount`, `ReleaseTokenAccount` and
+//!   `WithdrawTokens` take a token balance owned by the program into the
+//!   rollup and back, through each of the kit's ephemeral token calls. The
+//!   owner is the custodian, a PDA (`"custody"`) that is never created or
+//!   delegated: an owner the rollup holds as delegated, such as the book,
+//!   cannot undelegate its token account.
 //!
 //! What the devnet spike has to show is listed in the README.
 #![no_std]
@@ -43,6 +48,9 @@ pub mod opcode {
     pub const DRAW: u8 = 5;
     pub const ON_DRAW: u8 = 6;
     pub const OPEN_TOKEN_ACCOUNT: u8 = 7;
+    pub const DELEGATE_TOKEN_ACCOUNT: u8 = 8;
+    pub const RELEASE_TOKEN_ACCOUNT: u8 = 9;
+    pub const WITHDRAW_TOKENS: u8 = 10;
 }
 
 #[repr(u32)]
@@ -59,6 +67,9 @@ impl From<Error> for ProgramError {
 }
 
 pub const BOOK_SEED: &[u8] = b"book";
+/// The custodian: owns the program's ephemeral token accounts, never exists
+/// as an account and is never delegated.
+pub const CUSTODY_SEED: &[u8] = b"custody";
 /// What the book takes into the rollup to sponsor its permission (sized as
 /// the official crate sizes one with no members) and its crank.
 pub const SPONSOR_LAMPORTS: u64 = magicblock::ephemeral_rent(acl::EphemeralPermission::size_of(0))
@@ -123,6 +134,9 @@ pub fn process_instruction(
         DRAW => draw(program_id, accounts, data),
         ON_DRAW => on_draw(program_id, accounts, data),
         OPEN_TOKEN_ACCOUNT => open_token_account(program_id, accounts),
+        DELEGATE_TOKEN_ACCOUNT => delegate_token_account(accounts, data),
+        RELEASE_TOKEN_ACCOUNT => release_token_account(program_id, accounts),
+        WITHDRAW_TOKENS => withdraw_tokens(program_id, accounts, data),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
@@ -381,25 +395,117 @@ fn on_draw(program_id: &Address, accounts: &[AccountView], data: &mut Reader) ->
     Ok(())
 }
 
-/// 7 `OpenTokenAccount` (anyone pays): `[payer (s,w), book, eata (w), mint,
-/// system_program, espl_program]`. Opens the book's ephemeral token account
-/// for `mint`: a program-owned balance that can enter the rollup.
-fn open_token_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [payer, book, eata, mint, system_program, espl_program, ..] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    load::<Book, 1>(book, &[BOOK_SEED], program_id, true)?;
+/// The custodian's bump, after checking `custodian` is its address.
+fn custodian_bump(program_id: &Address, custodian: &AccountView) -> Result<u8, ProgramError> {
+    let (address, bump) = Address::find_program_address(&[CUSTODY_SEED], program_id);
+    if *custodian.address() != address {
+        return Err(KitError::InvalidAccount.into());
+    }
+    Ok(bump)
+}
+
+fn check_espl(espl_program: &AccountView) -> ProgramResult {
     if *espl_program.address() != spl::ESPL_TOKEN_PROGRAM_ID {
         return Err(KitError::InvalidAccount.into());
     }
+    Ok(())
+}
+
+/// 7 `OpenTokenAccount` (mainnet; anyone pays): `[payer (s,w), custodian,
+/// eata (w), mint, system_program, espl_program]`. Opens the custodian's
+/// ephemeral token account for `mint`. Tokens reach it with the token
+/// program's own deposit, which anyone holding them can send.
+fn open_token_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [payer, custodian, eata, mint, system_program, espl_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    custodian_bump(program_id, custodian)?;
+    check_espl(espl_program)?;
     spl::InitializeEphemeralAta {
         payer,
         eata,
-        user: book,
+        user: custodian,
         mint,
         system_program,
     }
     .invoke()
+}
+
+/// 8 `DelegateTokenAccount` (mainnet; anyone pays): `[payer (s,w), eata
+/// (w), espl_program, buffer (w), record (w), metadata (w),
+/// delegation_program, system_program]`, data `validator [32]`. Hands an
+/// eata to the rollup. The custodian's associated token account must exist
+/// on mainnet first: the rollup shows the balance there.
+fn delegate_token_account(accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [payer, eata, espl_program, buffer, record, metadata, delegation_program, system_program, ..] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let validator = data.key()?;
+    check_espl(espl_program)?;
+    spl::DelegateEphemeralAta {
+        payer,
+        eata,
+        espl_token_program: espl_program,
+        delegation_buffer: buffer,
+        delegation_record: record,
+        delegation_metadata: metadata,
+        delegation_program,
+        system_program,
+        validator: Some(Address::new_from_array(validator)),
+    }
+    .invoke()
+}
+
+/// 9 `ReleaseTokenAccount` (rollup; anyone): `[custodian, token_account (w),
+/// eata, magic_context (w), magic_program, espl_program]`. Sends the
+/// custodian's balance back: the rollup balance at its associated token
+/// account is written into its eata on mainnet. Only the owner may, so the
+/// custodian signs with its seeds.
+fn release_token_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [custodian, token_account, eata, magic_context, magic_program, espl_program, ..] = accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let bump = [custodian_bump(program_id, custodian)?];
+    check_espl(espl_program)?;
+    let custody = seeds!(CUSTODY_SEED, &bump);
+    spl::UndelegateEphemeralAta {
+        payer: custodian,
+        user_ata: token_account,
+        eata,
+        magic_context,
+        magic_program,
+    }
+    .invoke_signed(&[Signer::from(&custody)])
+}
+
+/// 10 `WithdrawTokens` (mainnet; anyone): `[custodian, eata (w), vault, mint,
+/// vault_ata (w), destination (w), token_program, espl_program]`, data
+/// `amount u64`. Pays `amount` of the custodian's eata from the vault into
+/// `destination`, the custodian signing as the owner.
+fn withdraw_tokens(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [custodian, eata, vault, mint, vault_ata, destination, token_program, espl_program, ..] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let amount = data.u64()?;
+    let bump = [custodian_bump(program_id, custodian)?];
+    check_espl(espl_program)?;
+    let custody = seeds!(CUSTODY_SEED, &bump);
+    spl::WithdrawSplTokens {
+        owner: custodian,
+        eata,
+        vault,
+        mint,
+        vault_ata,
+        destination,
+        token_program,
+        amount,
+    }
+    .invoke_signed(&[Signer::from(&custody)])
 }
 
 #[cfg(feature = "bpf-entrypoint")]

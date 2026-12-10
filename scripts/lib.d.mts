@@ -57,6 +57,8 @@ export declare function mintTo(
   log?: (line: string) => void,
 ): Promise<Address>;
 
+/** Logs in to a private rollup's front door with `signer`'s key; returns the token for `${door}/?token=`. */
+export declare function login(door: string, signer: KeyPairSigner): Promise<string>;
 export declare function accountBytes(rpc: Rpc<SolanaRpcApi>, account: Address): Promise<{ owner: Address; lamports: bigint; data: Uint8Array } | null>;
 export declare function loadJson(path: string): unknown;
 export declare function banner(o: Options, what: string, log?: (line: string) => void): void;

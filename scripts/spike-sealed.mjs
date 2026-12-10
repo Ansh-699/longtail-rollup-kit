@@ -12,7 +12,7 @@
 // What it cannot show: that the operator cannot read the account. Here the
 // rollup's own port (7799) is open and is how the script checks results; on
 // MagicBlock's private rollup that port is inside a TEE.
-import { address, generateKeyPairSigner, getBase58Decoder, getUtf8Encoder, lamports, signBytes } from "@solana/kit";
+import { address, generateKeyPairSigner, getBase58Decoder, lamports } from "@solana/kit";
 import {
   addressBytes,
   Data,
@@ -28,7 +28,7 @@ import {
   w,
   ws,
 } from "../dist/index.js";
-import { accountBytes, banner, options, rpcFor, send } from "./lib.mjs";
+import { accountBytes, banner, login as loginAt, options, rpcFor, send } from "./lib.mjs";
 
 const PERMISSION_PROGRAM_ID = address("ACLseoPoyC3cBqoUtkbjZ4aDrkurZW86v19pXz2XQnp1");
 const OP = { INIT: 0, SEAL: 1, PLACE_BID: 2 };
@@ -72,19 +72,7 @@ async function funded() {
   return signer;
 }
 
-/** Challenge, sign, log in: the token a wallet reads the private rollup with. */
-async function login(signer) {
-  const challenge = await (await fetch(`${o.door}/auth/challenge?pubkey=${signer.address}`)).json();
-  const signature = getBase58Decoder().decode(await signBytes(signer.keyPair.privateKey, getUtf8Encoder().encode(challenge.challenge)));
-  const response = await fetch(`${o.door}/auth/login`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ pubkey: signer.address, challenge: challenge.challenge, signature }),
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!body.token) throw new Error(`login refused: ${response.status} ${JSON.stringify(body)} (challenge ${JSON.stringify(challenge)})`);
-  return body.token;
-}
+const login = (signer) => loginAt(o.door, signer);
 /** What a read through the front door returns: `{ data }`, `{ missing }` or `{ refused }`. */
 async function readThroughDoor(account, token) {
   const response = await fetch(token ? `${o.door}/?token=${token}` : o.door, {

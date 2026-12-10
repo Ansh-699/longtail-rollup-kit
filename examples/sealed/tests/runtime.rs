@@ -14,7 +14,7 @@ use rollup_kit::per::{acl, crank, spl, vrf};
 use rollup_kit::pinocchio::error::ProgramError;
 use rollup_kit::Error as KitError;
 use rollup_kit_test::*;
-use sealed::{opcode::*, Book, Error, BOOK_SEED, CRANK_SEED, ID, PROGRAM_IDENTITY};
+use sealed::{opcode::*, Book, Error, BOOK_SEED, CRANK_SEED, CUSTODY_SEED, ID, PROGRAM_IDENTITY};
 
 /// `Sysvar1nstructions1111111111111111111111111`.
 const INSTRUCTIONS_SYSVAR: Address = Address::new_from_array([
@@ -492,8 +492,25 @@ fn only_the_vrf_program_can_deliver_randomness() {
     assert_eq!(env.get::<Book>(&book()).randomness, [0; 32]);
 }
 
+fn custodian() -> Address {
+    Address::find_program_address(&[CUSTODY_SEED], &ID).0
+}
+
+/// The CPI each token instruction makes, with a recorder at the ephemeral
+/// token program. Where the kit re-exports the official builder the bytes
+/// below are the official crate's; where the kit builds the call itself
+/// (`DelegateEphemeralAta`, `WithdrawSplTokens`) they are what the program
+/// in ephemeral-validator 2.0.3 accepted on the local private rollup
+/// (`scripts/spike-espl.mjs`, the custodian's path, 11 Dec 2026).
+fn token_call(env: &mut Env, data: Vec<u8>, accounts: Vec<AccountMeta>) -> MagicCall {
+    let meta = env.send_payer(env.ix(data, accounts)).expect("token instruction");
+    let calls = recorded_calls(&meta, &spl::ESPL_TOKEN_PROGRAM_ID);
+    assert_eq!(calls.len(), 1);
+    calls[0].clone()
+}
+
 #[test]
-fn open_token_account_calls_the_ephemeral_token_program() {
+fn open_token_account_opens_the_custodians() {
     let mut env = setup();
     let payer = env.payer.pubkey();
     let (eata, mint) = (
@@ -502,42 +519,167 @@ fn open_token_account_calls_the_ephemeral_token_program() {
     );
     let accounts = vec![
         ws(payer),
-        r(book()),
+        r(custodian()),
         w(eata),
         r(mint),
         r(SYSTEM),
         r(spl::ESPL_TOKEN_PROGRAM_ID),
     ];
-    let meta = env
-        .send_payer(env.ix(vec![OPEN_TOKEN_ACCOUNT], accounts.clone()))
-        .expect("OpenTokenAccount");
-    let calls = recorded_calls(&meta, &spl::ESPL_TOKEN_PROGRAM_ID);
-    assert_eq!(calls.len(), 1);
-    // InitializeEphemeralAta (0) over: account, payer, user, mint, system.
-    assert_eq!(calls[0].data, [0]);
+    let call = token_call(&mut env, vec![OPEN_TOKEN_ACCOUNT], accounts.clone());
+    // Official: InitializeEphemeralAta (0) over account, payer, user, mint,
+    // system.
+    assert_eq!(call.data, [0]);
     assert_eq!(
-        seen(&calls[0]),
+        seen(&call),
         [
             (eata, false, true),
             (payer, true, true),
-            (book(), false, false),
+            (custodian(), false, false),
             (mint, false, false),
             (SYSTEM, false, false),
         ]
     );
+    for (index, wrong) in [(1, r(book())), (5, r(SYSTEM))] {
+        let mut bad = accounts.clone();
+        bad[index] = wrong;
+        assert_err(
+            env.send_payer(env.ix(vec![OPEN_TOKEN_ACCOUNT], bad)),
+            KitError::InvalidAccount,
+        );
+    }
+}
 
-    let mut bad = accounts;
-    bad[5] = r(SYSTEM);
-    assert_err(
-        env.send_payer(env.ix(vec![OPEN_TOKEN_ACCOUNT], bad)),
-        KitError::InvalidAccount,
+#[test]
+fn delegate_token_account_passes_the_payer_writable() {
+    let mut env = setup();
+    let payer = env.payer.pubkey();
+    let eata = Address::new_from_array([31; 32]);
+    let [buffer, record, metadata] = [41, 42, 43].map(|b| Address::new_from_array([b; 32]));
+    let validator = [7u8; 32];
+    let mut data = vec![DELEGATE_TOKEN_ACCOUNT];
+    data.extend_from_slice(&validator);
+    let accounts = vec![
+        ws(payer),
+        w(eata),
+        r(spl::ESPL_TOKEN_PROGRAM_ID),
+        w(buffer),
+        w(record),
+        w(metadata),
+        r(DELEGATION_PROGRAM),
+        r(SYSTEM),
+    ];
+    let call = token_call(&mut env, data.clone(), accounts.clone());
+    // Deployed: DelegateEphemeralAta (4) and the validator, the payer
+    // writable (the official builder passes it read-only).
+    let mut expected = vec![4u8];
+    expected.extend_from_slice(&validator);
+    assert_eq!(call.data, expected);
+    assert_eq!(
+        seen(&call),
+        [
+            (payer, true, true),
+            (eata, false, true),
+            (spl::ESPL_TOKEN_PROGRAM_ID, false, false),
+            (buffer, false, true),
+            (record, false, true),
+            (metadata, false, true),
+            (DELEGATION_PROGRAM, false, false),
+            (SYSTEM, false, false),
+        ]
     );
+    let mut bad = accounts;
+    bad[2] = r(SYSTEM);
+    assert_err(env.send_payer(env.ix(data, bad)), KitError::InvalidAccount);
+}
+
+#[test]
+fn release_token_account_is_signed_by_the_custodian() {
+    let mut env = setup();
+    let (token_account, eata) = (
+        Address::new_from_array([33; 32]),
+        Address::new_from_array([31; 32]),
+    );
+    let accounts = vec![
+        r(custodian()),
+        w(token_account),
+        r(eata),
+        w(MAGIC_CONTEXT),
+        r(MAGIC_PROGRAM),
+        r(spl::ESPL_TOKEN_PROGRAM_ID),
+    ];
+    let call = token_call(&mut env, vec![RELEASE_TOKEN_ACCOUNT], accounts.clone());
+    // Official: UndelegateEphemeralAta (5), its first account the eata's
+    // owner, signing.
+    assert_eq!(call.data, [5]);
+    assert_eq!(
+        seen(&call),
+        [
+            (custodian(), true, false),
+            (token_account, false, true),
+            (eata, false, false),
+            (MAGIC_CONTEXT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
+    for (index, wrong) in [(0, r(book())), (5, r(SYSTEM))] {
+        let mut bad = accounts.clone();
+        bad[index] = wrong;
+        assert_err(
+            env.send_payer(env.ix(vec![RELEASE_TOKEN_ACCOUNT], bad)),
+            KitError::InvalidAccount,
+        );
+    }
+}
+
+#[test]
+fn withdraw_tokens_puts_the_owner_first() {
+    let mut env = setup();
+    let [eata, vault, mint, vault_ata, destination] =
+        [31, 34, 32, 35, 36].map(|b| Address::new_from_array([b; 32]));
+    let mut data = vec![WITHDRAW_TOKENS];
+    data.extend_from_slice(&320u64.to_le_bytes());
+    let accounts = vec![
+        r(custodian()),
+        w(eata),
+        r(vault),
+        r(mint),
+        w(vault_ata),
+        w(destination),
+        r(TOKEN_PROGRAM),
+        r(spl::ESPL_TOKEN_PROGRAM_ID),
+    ];
+    let call = token_call(&mut env, data.clone(), accounts.clone());
+    // Deployed: WithdrawSplTokens (3) and the amount, the owner first and
+    // signing (the official builder puts it sixth).
+    let mut expected = vec![3u8];
+    expected.extend_from_slice(&320u64.to_le_bytes());
+    assert_eq!(call.data, expected);
+    assert_eq!(
+        seen(&call),
+        [
+            (custodian(), true, false),
+            (eata, false, true),
+            (vault, false, false),
+            (mint, false, false),
+            (vault_ata, false, true),
+            (destination, false, true),
+            (TOKEN_PROGRAM, false, false),
+        ]
+    );
+    for (index, wrong) in [(0, r(book())), (7, r(SYSTEM))] {
+        let mut bad = accounts.clone();
+        bad[index] = wrong;
+        assert_err(
+            env.send_payer(env.ix(data.clone(), bad)),
+            KitError::InvalidAccount,
+        );
+    }
 }
 
 #[test]
 fn unknown_instructions_are_refused() {
     let mut env = setup();
-    for data in [vec![], vec![8], vec![255]] {
+    for data in [vec![], vec![99], vec![255]] {
         let ix = env.ix(data, vec![w(book())]);
         assert_err(env.send_payer(ix), Error::InvalidInstruction);
     }

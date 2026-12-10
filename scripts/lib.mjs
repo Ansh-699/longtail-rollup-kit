@@ -15,6 +15,9 @@ import {
   createSolanaRpc,
   createTransactionMessage,
   generateKeyPairSigner,
+  getBase58Decoder,
+  getUtf8Encoder,
+  signBytes,
   getBase64EncodedWireTransaction,
   getSignatureFromTransaction,
   pipe,
@@ -165,6 +168,24 @@ export async function mintTo(o, rpc, authority, mint, owner, amount, log = conso
   const instructions = [await createAtaInstruction(authority.address, owner, mint), await mintToInstruction(mint, owner, authority.address, amount)];
   await send(o, rpc, `mint ${amount} of ${mint} to ${owner}`, instructions, authority, [], log);
   return ataPda(owner, mint);
+}
+
+/**
+ * Logs in to a private rollup's front door (MagicBlock's query filtering
+ * service): asks a challenge, signs it with `signer`'s key, returns the
+ * token. Read and send through `${door}/?token=${token}`.
+ */
+export async function login(door, signer) {
+  const challenge = await (await fetch(`${door}/auth/challenge?pubkey=${signer.address}`)).json();
+  const signature = getBase58Decoder().decode(await signBytes(signer.keyPair.privateKey, getUtf8Encoder().encode(challenge.challenge)));
+  const response = await fetch(`${door}/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pubkey: signer.address, challenge: challenge.challenge, signature }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!body.token) throw new Error(`login refused: ${response.status} ${JSON.stringify(body)}`);
+  return body.token;
 }
 
 export async function accountBytes(rpc, account) {
