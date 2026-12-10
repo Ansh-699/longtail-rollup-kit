@@ -24,16 +24,35 @@
 # LOCAL_ROLLUP_CRANKER=1 starts Hydra's crank runner against the rollup, so
 # scheduled cranks fire on their own; its throwaway key is funded here and
 # delegates itself. LOCAL_ROLLUP_VRF starts MagicBlock's randomness oracle:
-# "base" (or 1) watches the local Solana validator, for requests sent there
-# on the default queue Cuj97gg...; "er" watches the rollup; "both" runs one of
-# each. Its default identity is the oracle the preloaded queues name.
+# "base" (or 1) watches the local Solana validator, "er" the rollup, "both"
+# runs one of each. That oracle runs as paywJiVATrVDLYLmowJqzG6MsaCt77L8WyTnBb2754t
+# and answers only its own queues, GKE6d7iv8kCBrsxr78W3xVdjGLLLJnxsGiuzrsZCGEvb
+# (index 0, the official crate's DEFAULT_TEST_QUEUE) and
+# Sc9MJUngNbQXSXGP3F67KvKwVnhaYn6kcioxXNVowYT (index 1); never MagicBlock's
+# default queue Cuj97ggrhhidhbu39TijNVqE74xvKJ69gDervRUXAxGh, which the base
+# validator only holds a copy of. A program that pins the default queue needs
+# a local-only build that asks the test queue (Chit's `local-vrf` feature).
+# LOCAL_ROLLUP_L1_ARGS adds words to the local Solana validator's command.
+# Every log is in LOCAL_ROLLUP_DIR (l1, er, qfs, vrf-base, vrf-er, cranker
+# .log), at RUST_LOG (default info).
 #
-# The rollup preallocates 8.1 GB under LOCAL_ROLLUP_DIR (default
+# Disk. The rollup preallocates 8.1 GB under LOCAL_ROLLUP_DIR (default
 # ./.local-rollup): two 4 GiB files, executions.db and blockstore.db, in its
-# first ledger superblock, whatever the superblock length (measured 10 Dec
-# 2026; AccountsDB itself takes a few MB). Keep that on a real disk: on a
-# tmpfs /tmp it eats RAM and can hit a quota. LOCAL_ROLLUP_MIN_FREE_GB
-# (default 8.6) is the free space required before starting.
+# first ledger superblock, written in full whatever the superblock length or
+# the ledger's size-limit (AccountsDB itself takes a few MB). Neither a
+# preload that turns fallocate into a sparse extend (the files do not go
+# through glibc's fallocate) nor the ledger's size-limit makes them smaller
+# (both measured 11 Dec 2026). Keep that on a real disk: on a tmpfs /tmp it
+# eats RAM and can hit a quota. The local Solana validator's ledger then
+# grows by its RocksDB write-ahead log, about 0.11 GB a minute from the
+# start and about 0.17 GB once memtables flush (a 33-minute run);
+# --limit-ledger-size (--limit-blockstore-size) caps shreds, not that log,
+# and changed nothing. So the guard asks for 8.1 GB, plus 0.17 GB for each
+# of LOCAL_ROLLUP_MINUTES (default 2: say how long a longer run lasts), plus
+# the floor; LOCAL_ROLLUP_MIN_FREE_GB replaces the whole sum. During the run
+# a watchdog stops it, command and validators, once free space falls under
+# LOCAL_ROLLUP_FLOOR_MB (default 300), and the launcher exits 74: a disk
+# that fills kills the rollup (StorageFull) and every build on the machine.
 #
 # One run at a time on this machine: the ports are fixed. A second caller
 # waits for the first to finish, up to LOCAL_ROLLUP_WAIT seconds (default
@@ -82,10 +101,12 @@ fi
 echo "pid $$ in $PWD since $(date '+%F %T'): $invocation" >"$lock.who"
 
 mkdir -p "$dir"
-free_kb=$(df --output=avail -k "$dir" | tail -1)
-need_kb=$(awk -v gb="${LOCAL_ROLLUP_MIN_FREE_GB:-8.6}" 'BEGIN { printf "%d", gb * 1024 * 1024 }')
-if [ "$free_kb" -lt "$need_kb" ]; then
-  echo "local-rollup: needs ${LOCAL_ROLLUP_MIN_FREE_GB:-8.6} GB free under $dir (the rollup preallocates 8.1 GB), found $(awk -v kb="$free_kb" 'BEGIN { printf "%.1f", kb / 1048576 }') GB" >&2
+floor_mb=${LOCAL_ROLLUP_FLOOR_MB:-300}
+minutes=${LOCAL_ROLLUP_MINUTES:-2}
+free_mb() { echo $(($(df --output=avail -k "$dir" | tail -1) / 1024)); }
+need_gb=${LOCAL_ROLLUP_MIN_FREE_GB:-$(awk -v m="$minutes" -v f="$floor_mb" 'BEGIN { printf "%.2f", 8.1 + 0.17 * m + f / 1024 }')}
+if [ "$(free_mb)" -lt "$(awk -v gb="$need_gb" 'BEGIN { printf "%d", gb * 1024 }')" ]; then
+  echo "local-rollup: needs $need_gb GB free under $dir (8.1 GB the rollup preallocates, 0.17 GB a minute for $minutes minutes, a $floor_mb MB floor), found $(awk -v mb="$(free_mb)" 'BEGIN { printf "%.2f", mb / 1024 }') GB" >&2
   exit 1
 fi
 
@@ -105,20 +126,45 @@ directory = "$dir/er/accountsdb"
 directory = "$dir/er/ledger"
 EOF
 
+# Each process started here leads its own process group (setsid): a
+# wrapper and its child go together.
 pids=()
-cleanup() {
-  # Each validator leads its own process group (setsid), wrapper and child.
-  for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+names=()
+started() {
+  pids+=("$1")
+  names+=("$2")
+}
+stop() {
+  for pid in "$@"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
   for _ in $(seq 20); do
     alive=0
-    for pid in "${pids[@]}"; do kill -0 -- "-$pid" 2>/dev/null && alive=1; done
+    for pid in "$@"; do kill -0 -- "-$pid" 2>/dev/null && alive=1; done
     [ "$alive" = 0 ] && break
     sleep 0.5
   done
-  for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
+  for pid in "$@"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
+}
+cleanup() {
+  [ -n "${watchdog:-}" ] && kill "$watchdog" 2>/dev/null
+  stop ${command_pid:+"$command_pid"} ${pids[@]+"${pids[@]}"}
   rm -rf "$dir/l1" "$dir/er" "$dir/cranker.json"
+  # Say what is left, so callers need not hunt with pgrep.
+  left=()
+  for i in "${!pids[@]}"; do
+    kill -0 -- "-${pids[$i]}" 2>/dev/null && left+=("${names[$i]} (process group ${pids[$i]})")
+  done
+  for port in 8899 8900 7799 7800 6699 6700 9797; do
+    (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && left+=("a listener on port $port")
+  done
+  if [ ${#left[@]} -eq 0 ]; then
+    echo "local-rollup: stopped ${names[*]:-nothing}; nothing left running" >&2
+  else
+    echo "local-rollup: still running after cleanup: ${left[*]}" >&2
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 healthy() {
   curl -s -m 2 "$1" -X POST -H 'content-type: application/json' \
@@ -133,9 +179,12 @@ wait_for() {
   exit 1
 }
 
+# shellcheck disable=SC2206 # extra validator arguments are words on purpose
+l1_args=(${LOCAL_ROLLUP_L1_ARGS:-})
+
 cd "$dir"
-setsid mb-test-validator --reset --ledger "$dir/l1" "${programs[@]}" >"$dir/l1.log" 2>&1 &
-pids+=($!)
+setsid mb-test-validator --reset --ledger "$dir/l1" ${programs[@]+"${programs[@]}"} ${l1_args[@]+"${l1_args[@]}"} >"$dir/l1.log" 2>&1 &
+started $! l1
 wait_for http://127.0.0.1:8899 l1
 # Programs loaded at genesis are not executable in the first slots, and the
 # rollup's own set-up transaction is refused (UnsupportedProgramId) if it
@@ -146,15 +195,19 @@ for _ in $(seq 30); do
   [ "${slot:-0}" -ge 8 ] 2>/dev/null && break
   sleep 0.5
 done
-RUST_LOG=${RUST_LOG:-info} setsid ephemeral-validator "$dir/er.toml" >"$dir/er.log" 2>&1 &
-pids+=($!)
+# The helpers' npm wrappers make an unset RUST_LOG "quiet" (vrf-oracle and
+# the rollup), which left their logs empty. Each gets the level here; the
+# caller's command keeps its own environment.
+log_level=${RUST_LOG:-info}
+RUST_LOG=$log_level setsid ephemeral-validator "$dir/er.toml" >"$dir/er.log" 2>&1 &
+started $! er
 wait_for http://127.0.0.1:7799 er
 if [ -n "${LOCAL_ROLLUP_PRIVATE:-}" ]; then
   # The front door of a private rollup: reads pass only with a token whose
   # wallet the account's permission lists. Public on 6699, rollup behind it.
-  setsid query-filtering-service --listen-addr 127.0.0.1:6699 --listen-addr-ws 127.0.0.1:6700 \
+  RUST_LOG=$log_level setsid query-filtering-service --listen-addr 127.0.0.1:6699 --listen-addr-ws 127.0.0.1:6700 \
     --ephemeral-url http://127.0.0.1:7799 --ephemeral-url-ws ws://127.0.0.1:7800 >"$dir/qfs.log" 2>&1 &
-  pids+=($!)
+  started $! qfs
   for _ in $(seq 30); do
     curl -s -m 2 -o /dev/null "http://127.0.0.1:6699/auth/challenge?pubkey=11111111111111111111111111111111" && break
     sleep 0.5
@@ -164,12 +217,12 @@ case "${LOCAL_ROLLUP_VRF:-}" in
   "") ;;
   1 | base | er | both)
     if [ "$LOCAL_ROLLUP_VRF" != er ]; then
-      setsid vrf-oracle --rpc-url http://127.0.0.1:8899 --websocket-url ws://127.0.0.1:8900 >"$dir/vrf-base.log" 2>&1 &
-      pids+=($!)
+      RUST_LOG=$log_level setsid vrf-oracle --rpc-url http://127.0.0.1:8899 --websocket-url ws://127.0.0.1:8900 >"$dir/vrf-base.log" 2>&1 &
+      started $! vrf-base
     fi
     if [ "$LOCAL_ROLLUP_VRF" = er ] || [ "$LOCAL_ROLLUP_VRF" = both ]; then
-      setsid vrf-oracle --rpc-url http://127.0.0.1:7799 --websocket-url ws://127.0.0.1:7800 >"$dir/vrf-er.log" 2>&1 &
-      pids+=($!)
+      RUST_LOG=$log_level setsid vrf-oracle --rpc-url http://127.0.0.1:7799 --websocket-url ws://127.0.0.1:7800 >"$dir/vrf-er.log" 2>&1 &
+      started $! vrf-er
     fi
     ;;
   *)
@@ -180,9 +233,9 @@ esac
 if [ -n "${LOCAL_ROLLUP_CRANKER:-}" ]; then
   solana-keygen new --no-bip39-passphrase --silent --force -o "$dir/cranker.json" >/dev/null
   solana airdrop 10 "$(solana-keygen pubkey "$dir/cranker.json")" --url http://127.0.0.1:8899 >/dev/null
-  setsid hydra-cranker --ephemeral --rpc-url http://127.0.0.1:7799 --ws-url ws://127.0.0.1:7800 \
+  RUST_LOG=$log_level setsid hydra-cranker --ephemeral --rpc-url http://127.0.0.1:7799 --ws-url ws://127.0.0.1:7800 \
     --base-rpc-url http://127.0.0.1:8899 --keypair "$dir/cranker.json" --prometheus-port 9797 >"$dir/cranker.log" 2>&1 &
-  pids+=($!)
+  started $! cranker
   for _ in $(seq 60); do
     curl -s -m 2 -o /dev/null http://127.0.0.1:9797/metrics && break
     sleep 0.5
@@ -190,5 +243,25 @@ if [ -n "${LOCAL_ROLLUP_CRANKER:-}" ]; then
 fi
 cd "$OLDPWD"
 
-# The command does not hold the lock; this script does until it has cleaned up.
-"$@" 9>&-
+# The command runs in its own process group, so the watchdog can stop it. It
+# does not hold the lock; this script does until it has cleaned up.
+run_started=$SECONDS
+setsid "$@" 9>&- <&0 &
+command_pid=$!
+(
+  while sleep 5; do
+    [ "$(free_mb)" -ge "$floor_mb" ] && continue
+    echo "local-rollup: $(free_mb) MB free under $dir after $((SECONDS - run_started)) s, under the $floor_mb MB floor: stopping the run before the disk fills (exit 74)" >&2
+    touch "$dir/stopped-for-disk"
+    stop "${pids[@]}" "$command_pid"
+    exit
+  done
+) &
+watchdog=$!
+status=0
+wait "$command_pid" || status=$?
+if [ -e "$dir/stopped-for-disk" ]; then
+  rm -f "$dir/stopped-for-disk"
+  exit 74
+fi
+exit "$status"

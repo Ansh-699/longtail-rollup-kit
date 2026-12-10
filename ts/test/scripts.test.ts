@@ -265,6 +265,14 @@ describe("local-rollup launcher lock", () => {
       const free = await launch(env);
       expect(free.err).not.toContain("waiting");
       expect(free.err).toContain("needs 1000000 GB free");
+
+      // Without an override the guard budgets the run's length: 8.1 GB, 0.17
+      // GB a minute and the floor.
+      const { LOCAL_ROLLUP_MIN_FREE_GB: _, ...budgeted } = env;
+      const long = await launch({ ...budgeted, LOCAL_ROLLUP_MINUTES: "100000", LOCAL_ROLLUP_FLOOR_MB: "1024" });
+      expect(long.err).toContain("needs 17009.10 GB free");
+      expect(long.err).toContain("0.17 GB a minute for 100000 minutes, a 1024 MB floor");
+      expect(long.code).toBe(1);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
