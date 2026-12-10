@@ -16,6 +16,12 @@
 #
 # LOCAL_ROLLUP_PRIVATE=1 also starts the query filtering service on
 # 127.0.0.1:6699, the token-gated front door a private rollup is read through.
+# LOCAL_ROLLUP_CRANKER=1 starts Hydra's crank runner against the rollup, so
+# scheduled cranks fire on their own; its throwaway key is funded here and
+# delegates itself. LOCAL_ROLLUP_VRF starts MagicBlock's randomness oracle:
+# "base" (or 1) watches the local Solana validator, for requests sent there
+# on the default queue Cuj97gg...; "er" watches the rollup; "both" runs one of
+# each. Its default identity is the oracle the preloaded queues name.
 #
 # The rollup preallocates about 8 GB under LOCAL_ROLLUP_DIR (default
 # ./.local-rollup). Keep that on a real disk: on a tmpfs /tmp it eats RAM
@@ -68,7 +74,7 @@ cleanup() {
     sleep 0.5
   done
   for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
-  rm -rf "$dir/l1" "$dir/er"
+  rm -rf "$dir/l1" "$dir/er" "$dir/cranker.json"
 }
 trap cleanup EXIT
 
@@ -109,6 +115,34 @@ if [ -n "${LOCAL_ROLLUP_PRIVATE:-}" ]; then
   pids+=($!)
   for _ in $(seq 30); do
     curl -s -m 2 -o /dev/null "http://127.0.0.1:6699/auth/challenge?pubkey=11111111111111111111111111111111" && break
+    sleep 0.5
+  done
+fi
+case "${LOCAL_ROLLUP_VRF:-}" in
+  "") ;;
+  1 | base | er | both)
+    if [ "$LOCAL_ROLLUP_VRF" != er ]; then
+      setsid vrf-oracle --rpc-url http://127.0.0.1:8899 --websocket-url ws://127.0.0.1:8900 >"$dir/vrf-base.log" 2>&1 &
+      pids+=($!)
+    fi
+    if [ "$LOCAL_ROLLUP_VRF" = er ] || [ "$LOCAL_ROLLUP_VRF" = both ]; then
+      setsid vrf-oracle --rpc-url http://127.0.0.1:7799 --websocket-url ws://127.0.0.1:7800 >"$dir/vrf-er.log" 2>&1 &
+      pids+=($!)
+    fi
+    ;;
+  *)
+    echo "local-rollup: LOCAL_ROLLUP_VRF must be base, er or both" >&2
+    exit 2
+    ;;
+esac
+if [ -n "${LOCAL_ROLLUP_CRANKER:-}" ]; then
+  solana-keygen new --no-bip39-passphrase --silent --force -o "$dir/cranker.json" >/dev/null
+  solana airdrop 10 "$(solana-keygen pubkey "$dir/cranker.json")" --url http://127.0.0.1:8899 >/dev/null
+  setsid hydra-cranker --ephemeral --rpc-url http://127.0.0.1:7799 --ws-url ws://127.0.0.1:7800 \
+    --base-rpc-url http://127.0.0.1:8899 --keypair "$dir/cranker.json" --prometheus-port 9797 >"$dir/cranker.log" 2>&1 &
+  pids+=($!)
+  for _ in $(seq 60); do
+    curl -s -m 2 -o /dev/null http://127.0.0.1:9797/metrics && break
     sleep 0.5
   done
 fi

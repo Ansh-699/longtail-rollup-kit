@@ -24,6 +24,7 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
 | On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
 | A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
+| A Hydra crank fires a scheduled instruction on its own and stops after its runs; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 11 of 11 checks against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
@@ -34,7 +35,7 @@ Not verified, because it needs devnet, a key or a device:
 * On devnet or mainnet, anything at all. The local run uses MagicBlock's validator binaries, but fees, commit sponsorship, timing and the deployed program versions there can differ.
 * What a failed post-commit action leaves behind, and an action that needs more than its default budget.
 * Ephemeral accounts: the 10,240 byte ceiling and whether they survive a rollup restart.
-* The private rollup on MagicBlock's TEE endpoint. Sealing, sealed reads and a non-member's write pass on the local stack ("Spike 2" below); the Hydra crank firing, the VRF callback and ephemeral token accounts have only been shown to be well-formed calls.
+* The private rollup on MagicBlock's TEE endpoint. Sealing, sealed reads, a non-member's write and a Hydra crank firing on its own pass on the local stack ("Spike 2" and "Spike 2b" below); a VRF callback and ephemeral token accounts have only been shown to be well-formed calls.
 * feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
 * The Mobile Wallet Adapter signer on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
 * `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
@@ -314,7 +315,7 @@ crates/feed-kit/          src/{plan,client,budget,cache,reference,reporter,statu
 ts/                       src/{execute,accounts,instructions,session,signers,errors}.ts  test/  fixtures/kit.json
 examples/counter/         src/lib.rs  tests/{common,runtime_local,runtime_rollup,abi_fixtures}
 examples/sealed/          src/lib.rs  tests/runtime.rs
-scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  spike-sealed.mjs  secret-scan.sh  build-mocks.sh
+scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  spike-sealed.mjs  spike-cranks.mjs  secret-scan.sh  build-mocks.sh
 toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 ```
 
@@ -368,4 +369,23 @@ Three things a product must design around:
 * **A wallet's own list of rollup signatures is visible to others** (`getSignaturesForAddress` of the bidder returned its signatures). The contents are hidden, but that a wallet sent something, and when, is not. If who bid must stay secret, have every member send a transaction each round.
 * **The bidder cannot read their bid back** from the chain, so the app has to remember it.
 
-What this run cannot show: that the operator cannot read the account. Locally the rollup's own port is open, and the script uses it to check results; on MagicBlock's private rollup that port is inside a TEE, which only the devnet TEE endpoint can demonstrate. Not run anywhere yet: the Hydra crank firing `Tick` unattended, `Draw` getting its VRF callback, and an ephemeral token account entering the rollup, moving and coming back. If the devnet TEE run contradicts the table, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
+What this run cannot show: that the operator cannot read the account. Locally the rollup's own port is open, and the script uses it to check results; on MagicBlock's private rollup that port is inside a TEE, which only the devnet TEE endpoint can demonstrate. Not run anywhere yet: `Draw` getting its VRF callback, and an ephemeral token account entering the rollup, moving and coming back. If the devnet TEE run contradicts the table, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
+
+### Spike 2b: a crank, and who can pay for randomness (passes locally)
+
+```sh
+LOCAL_ROLLUP_CRANKER=1 LOCAL_ROLLUP_VRF=both scripts/local-rollup.sh "$ID=<dir>/sealed.so" -- \
+  node scripts/spike-cranks.mjs --program "$ID" --send
+```
+
+`LOCAL_ROLLUP_CRANKER=1` starts Hydra's crank runner against the rollup (a throwaway key, funded and delegated by the runner itself); `LOCAL_ROLLUP_VRF=base`, `er` or `both` starts MagicBlock's VRF oracle against the Solana validator, the rollup, or both. On 10 Dec 2026 all 11 checks passed:
+
+| Question | Measured locally |
+| --- | --- |
+| Does a scheduled crank fire with nobody sending anything? | Yes: `Schedule` with 5 runs every 20 rollup slots, and `Tick` ran 5 times within about a second, then stopped |
+| Can a wallet send the cranked instruction itself? | No: `require_hydra_crank` refuses it |
+| Can a wallet forge the VRF callback? | No: only the VRF program's identity for this program is accepted |
+| Can a wallet pay for a randomness request inside the rollup? | **No.** The VRF program's fee transfer from the wallet fails with "Account is immutable": accounts the rollup does not own are read-only there. Ask for randomness on Solana before delegating (as Chit does), or pay from a delegated PDA |
+
+The crank account is 223 bytes, owned by Hydra's ephemeral program (`eHyd5…`), at `["crank", payer, seed]`. Still not run: a VRF callback arriving (on Solana or in the rollup), and ephemeral token accounts.
+
