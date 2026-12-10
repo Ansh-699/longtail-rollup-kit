@@ -25,7 +25,9 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
 } from "@solana/kit";
-import { ataPda, createAtaInstruction, createMintInstructions, MINT_SIZE, mintToInstruction } from "../dist/index.js";
+import { ataPda, createAtaInstruction, createMintInstructions, customCode, MINT_SIZE, mintToInstruction } from "../dist/index.js";
+
+export { customCode };
 
 export const CLUSTERS = {
   devnet: "https://api.devnet.solana.com",
@@ -76,7 +78,10 @@ export function attach(instruction, signers) {
   };
 }
 
-const json = (v) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
+// @solana/kit decodes integers in RPC answers as bigints; JSON has no
+// bigint, so a safe one is printed as a number: `"Custom":28690`, not
+// `"Custom":"28690"`.
+const json = (v) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? (Number.isSafeInteger(Number(x)) ? Number(x) : x.toString()) : x));
 const toHex = (bytes) => Array.from(bytes ?? [], (b) => b.toString(16).padStart(2, "0")).join("");
 
 /**
@@ -84,8 +89,14 @@ const toHex = (bytes) => Array.from(bytes ?? [], (b) => b.toString(16).padStart(
  * in a dry run. Returns `{ signature, ms, fee }` once confirmed: `ms` is
  * send to confirmed as seen by this client, `fee` the lamports the ledger
  * charged (null if the endpoint does not say). A dry run returns null.
+ *
+ * A failure throws an Error whose message holds the transaction error and
+ * its logs, with `signature`, `err` (the transaction error), `code` (the
+ * custom program error as a number, or null: `customCode`) and `logs`. A
+ * private rollup's front door answers every caller with no logs: give the
+ * rollup's own RPC as `logsFrom` and they are read there instead.
  */
-export async function send(o, rpc, label, instructions, payer, extra = [], log = console.log) {
+export async function send(o, rpc, label, instructions, payer, extra = [], log = console.log, logsFrom = null) {
   if (!o.send) {
     log(`[dry-run] ${label}`);
     for (const ix of instructions) {
@@ -109,8 +120,9 @@ export async function send(o, rpc, label, instructions, payer, extra = [], log =
     const { value } = await rpc.getSignatureStatuses([signature]).send();
     const status = value[0];
     if (status?.err) {
-      const logs = (await fetchTx(rpc, signature))?.meta?.logMessages ?? [];
-      throw new Error(`${label} failed: ${json(status.err)}\n${logs.join("\n")}`);
+      let logs = (await fetchTx(rpc, signature))?.meta?.logMessages ?? [];
+      if (!logs.length && logsFrom) logs = (await fetchTx(logsFrom, signature))?.meta?.logMessages ?? [];
+      throw Object.assign(new Error(`${label} failed: ${json(status.err)}\n${logs.join("\n")}`), { signature, err: status.err, code: customCode(status.err), logs });
     }
     if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
       const ms = Math.round(performance.now() - started);
@@ -120,7 +132,7 @@ export async function send(o, rpc, label, instructions, payer, extra = [], log =
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`${label}: not confirmed after 30 s (${signature})`);
+  throw Object.assign(new Error(`${label}: not confirmed after 30 s (${signature})`), { signature, err: null, code: null, logs: [] });
 }
 
 async function fetchTx(rpc, signature) {

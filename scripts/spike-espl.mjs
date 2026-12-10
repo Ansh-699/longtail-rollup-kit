@@ -79,11 +79,15 @@ function check(name, pass, detail = "") {
   results.push({ check: name, pass: !!pass });
   console.log(`${pass ? "PASS" : "FAIL"}  ${name}${detail ? `  (${String(detail).slice(0, 240)})` : ""}`);
 }
+/** The refusal's first line, or null if it was accepted. `lastRefusal` keeps the whole error. */
+let lastRefusal = null;
 async function refused(label, rpc, instructions, payer) {
   try {
-    await send(o, rpc, label, instructions, payer, [], quiet);
+    // The door gives nobody a transaction's logs; read them on the rollup's own port.
+    await send(o, rpc, label, instructions, payer, [], quiet, er);
     return null;
   } catch (error) {
+    lastRefusal = error;
     return String(error.message).split("\n")[0];
   }
 }
@@ -183,6 +187,8 @@ const stolen = await refused("ER Alice undelegates the custodian's eata", door, 
   instruction(EPHEMERAL_SPL_PROGRAM_ID, new Data(5), [rs(alice.address), w(custodianAta), r(custodianEata), w(MAGIC_CONTEXT_ID), r(MAGIC_PROGRAM_ID)]),
 ], alice);
 check("a wallet cannot undelegate another owner's eata", /InvalidSeeds/.test(stolen ?? ""), stolen ?? "it was accepted");
+const doorLogs = lastRefusal?.logs ?? [];
+check("the refusal sent through the door comes with its logs, read on the rollup's own port", doorLogs.some((line) => /derived_pda|InvalidSeeds|invalid seeds/i.test(line)), doorLogs.find((line) => /failed/.test(line)) ?? `${doorLogs.length} log lines`);
 await send(o, door, "ER ReleaseTokenAccount (the custodian signs by CPI)", [
   instruction(program, new Data(OP.RELEASE_TOKEN_ACCOUNT), [r(custodian), w(custodianAta), r(custodianEata), w(MAGIC_CONTEXT_ID), r(MAGIC_PROGRAM_ID), r(EPHEMERAL_SPL_PROGRAM_ID)]),
 ], alice);

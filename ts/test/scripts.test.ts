@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { attach, banner, createMint, createTokenAccount, mintTo, options, send } from "../../scripts/lib.mjs";
+import { attach, banner, createMint, createTokenAccount, customCode, mintTo, options, send } from "../../scripts/lib.mjs";
 import { ATA_PROGRAM_ID, ataPda, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/index.js";
 
 const PROGRAM = address("8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX");
@@ -117,6 +117,41 @@ describe("script helpers", () => {
     expect([tx.programs, tx.data]).toEqual([[ATA_PROGRAM_ID], [[1]]]);
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain(`create mint ${mint} (6 decimals)`);
+  });
+
+  it("a failure gives the code as a number, the signature, and logs from the rollup's own port", async () => {
+    const payer = await generateKeyPairSigner();
+    // What @solana/kit decodes from a refused transaction: bigints.
+    const err = { InstructionError: [0n, { Custom: 28690n }] };
+    const rpc = (logMessages: string[]) => ({
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
+      sendTransaction: () => ({ send: async () => "signature" }),
+      getSignatureStatuses: () => ({ send: async () => ({ value: [{ err, confirmationStatus: "confirmed" }] }) }),
+      getTransaction: () => ({ send: async () => ({ meta: { fee: 0n, logMessages } }) }),
+    });
+    const door = rpc([]) as never;
+    const ownPort = rpc(["Program log: refused", "Program X failed: custom program error: 0x7012"]) as never;
+    const ix = { programAddress: PROGRAM, accounts: [], data: Uint8Array.of(1) };
+    const failure = await send({ send: true }, door, "ER bid", [ix], payer, [], () => {}, ownPort).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    const thrown = failure as { message: string; signature: string; code: number; err: unknown; logs: string[] };
+    expect(thrown.message).toContain('{"InstructionError":[0,{"Custom":28690}]}');
+    expect(thrown.code).toBe(28690);
+    expect(thrown.err).toBe(err);
+    expect(thrown.signature).toMatch(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
+    expect(thrown.logs).toEqual(["Program log: refused", "Program X failed: custom program error: 0x7012"]);
+    expect(thrown.message).toContain("Program log: refused");
+    // Without a fallback the door's empty logs are all there is.
+    const bare = (await send({ send: true }, door, "ER bid", [ix], payer, [], () => {}).catch((error: unknown) => error)) as { logs: string[]; code: number };
+    expect([bare.logs, bare.code]).toEqual([[], 28690]);
+
+    // customCode reads every shape a caller meets.
+    expect(customCode(failure)).toBe(28690);
+    expect(customCode(err)).toBe(28690);
+    expect(customCode('failed: {"InstructionError":["0",{"Custom":"28685"}]}')).toBe(28685);
+    expect(customCode("Program X failed: custom program error: 0x6b04")).toBe(0x6b04);
+    expect(customCode({ InstructionError: [0, "InvalidSeeds"] })).toBeNull();
+    expect(customCode(null)).toBeNull();
   });
 
   it("in a dry run the token helpers print and send nothing", async () => {

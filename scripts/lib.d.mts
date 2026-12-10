@@ -31,7 +31,17 @@ export interface Sent {
   fee: number | null;
 }
 
-/** Sends, or in a dry run prints and returns null. */
+/** What a failed `send` throws. */
+export interface SendError extends Error {
+  signature: string;
+  /** The transaction error as the RPC decoded it; null when it never confirmed. */
+  err: unknown;
+  /** The custom program error code, or null. */
+  code: number | null;
+  logs: string[];
+}
+
+/** Sends, or in a dry run prints and returns null. Throws a `SendError`. `logsFrom` is read for the logs when `rpc` returns none (a private rollup's door). */
 export declare function send(
   o: { send: boolean },
   rpc: Rpc<SolanaRpcApi>,
@@ -40,7 +50,11 @@ export declare function send(
   payer: TransactionSigner | null,
   extra?: readonly TransactionSigner[],
   log?: (line: string) => void,
+  logsFrom?: Rpc<SolanaRpcApi> | null,
 ): Promise<Sent | null>;
+
+/** The custom program error code of a failure (a thrown `SendError`, a transaction error or text), or null. */
+export declare function customCode(failure: unknown): number | null;
 
 /** Creates an SPL mint with `payer` as mint authority; returns its address. */
 export declare function createMint(o: { send: boolean }, rpc: Rpc<SolanaRpcApi>, payer: TransactionSigner, decimals: number, log?: (line: string) => void): Promise<Address>;
