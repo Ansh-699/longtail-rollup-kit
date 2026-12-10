@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": { "@solana/kit": ["./node_modules/@solana/kit-5"] }
+  }
+}

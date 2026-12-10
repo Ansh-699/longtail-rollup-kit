@@ -28,7 +28,7 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | Ephemeral token accounts: a vault, an eata each for a wallet and a program's custodian PDA, deposits, delegation, a transfer inside the rollup, undelegation by the owner only, withdrawal; the deployed sizes (eata 80 bytes, vault 65) and the two builders the official crate gets wrong | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-espl.mjs ... --send`: 14 of 14 checks on 11 Dec 2026, the wallet through `rollup-kit-web`, the custodian through `per::spl` by CPI |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
-| The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
+| The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 53 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
 | The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant |
 
 Not verified, because it needs devnet, a key or a device:
@@ -72,8 +72,8 @@ cargo test -p sealed --features runtime-tests         # 10; needs sealed.so
 cargo test -p feed-kit                                # 32 unit + 12 client
 
 pnpm install        # also builds dist/ (prepare)
-pnpm test           # 26
-pnpm typecheck
+pnpm test           # 53, on @solana/kit 8.6.0 and again on 5.5.1
+pnpm typecheck      # against both
 bash scripts/secret-scan.sh
 ```
 
@@ -113,7 +113,7 @@ Copy this repository's `Cargo.lock` into the product before the first build: the
 
 ```jsonc
 // package.json of a client or app
-"dependencies": { "rollup-kit-web": "file:../rollup-kit", "@solana/kit": "5.5.1" }
+"dependencies": { "rollup-kit-web": "file:../rollup-kit", "@solana/kit": "8.6.0" }   // or 5.5.1
 ```
 
 Use `file:`, not `link:`: a linked copy brings its own `@solana/kit` and the branded address types stop matching. `dist/` is built by `pnpm install` in this repository and is not committed.
@@ -291,7 +291,7 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 | `espl` | `initializeGlobalVault`, `initializeEphemeralAta`, `depositSplTokens`, `delegateEphemeralAta` (payer writable), `undelegateEphemeralAta` (the owner signs), `withdrawSplTokens` (owner first), `eataPda`, `globalVaultPda`, `globalVaultTokenPda`, `decodeEata`, `decodeGlobalVault`, `EATA_SIZE` 80, `GLOBAL_VAULT_SIZE` 65, `Espl` |
 | `rollup-kit-web/scripts` | `options`, `loadSigner`, `rpcFor`, `send(o, rpc, label, instructions, payer, extra?, log?, logsFrom?)` (a dry run unless `--send`; a failure throws with `signature`, `err`, `code` and `logs`, the logs read on `logsFrom` when `rpc` gives none), `customCode`, `accountBytes`, `banner`, `login(door, signer)` (a private rollup's front door) |
 
-No React and nothing program-specific. `@solana/kit` 5.5.1 is a peer dependency.
+No React and nothing program-specific. `@solana/kit` is a peer dependency, `^5.5.1 || ^8.6.0`: the package builds against 8.6.0, and `pnpm test` and `pnpm typecheck` run every test and the type check against both 8.6.0 and 5.5.1 (installed as `@solana/kit-5`; `SOLANA_KIT=5` and `tsconfig.kit5.json` select it). The scripts and spikes run on whichever the repository installs, 8.6.0 here.
 
 ### Added in round 2
 
@@ -322,6 +322,7 @@ What a product must change is in the last column.
 | `scripts/local-rollup.sh` | One run at a time: a lock outside every repository, waiting up to `LOCAL_ROLLUP_WAIT` seconds (exit 75 when it gives up) | Nothing; a waiting caller prints whose run it waits for |
 | `scripts/local-rollup.sh` (disk, logs) | The free-space guard is 8.1 GB + 0.17 GB a minute of `LOCAL_ROLLUP_MINUTES` (default 2) + `LOCAL_ROLLUP_FLOOR_MB` (default 300); `LOCAL_ROLLUP_MIN_FREE_GB` still replaces the sum. A watchdog stops a run whose free space falls under the floor and the launcher exits 74. The caller's command runs in its own process group (stdin kept). The rollup, door, oracles and cranker log at `RUST_LOG` (default info; the oracle's wrapper made it "quiet"). The VRF text names the queues the local oracle serves. Cleanup ends with "nothing left running" or what is. `LOCAL_ROLLUP_L1_ARGS` adds words to the local Solana validator. A sparse preload was tried and dropped (see Spike 1) | Set `LOCAL_ROLLUP_MINUTES` to a run's length when it is over 2 minutes (Buffer's full fixing run: 35, about 14.4 GB free); treat exit 74 as "not enough disk", not a failed check. Chit: the local-vrf feature stays; its `RUST_LOG=info` export is no longer needed for the oracle's log |
 | `feed-kit::topup::TopUp` | A top-up in flight is not sent again: `check` waits until the rollup balance rises above its level when sent, Solana reports it failed, or `IN_FLIGHT` (90 s, a blockhash's life) passes | Nothing; Depthmark's `depthmarkd` (the one user) gets it as it is |
+| `rollup-kit-web` and the scripts | Built against `@solana/kit` 8.6.0; the peer range is `^5.5.1 \|\| ^8.6.0` and every test and the type check run on both. `decodeRelayRequest` refuses a version 1 message (kit 8 decodes them; they carry no instruction list) | Nothing is required: a product on 5.5.1 keeps working. Moving a product to 8.6.0 (part 2, step 5) needs only its own code checked; the kit's scripts already run on 8.6.0 (every spike passed on it, 11 Dec 2026) |
 | `per::spl` | No longer the official module as it is: the official builders the deployed program accepts, plus the kit's `DelegateEphemeralAta` (payer writable) and `WithdrawSplTokens` (owner first; fields `owner, eata, vault, mint, vault_ata, destination, token_program, amount`), and `EphemeralAta` / `GlobalVault` with the deployed sizes (80 and 65; `LEN`, `find_pda`, `try_from_bytes`) | Broker: delete `sealed::deployed` and use `spl::DelegateEphemeralAta` and `spl::WithdrawSplTokens`; `spl::EphemeralAta::LEN` is now 80, so the 72-byte lower bound becomes the exact size, and `EphemeralAta::try_from_bytes(..).amount` replaces reading bytes 64..72 |
 | `rollup-kit-web` `espl` (new) | Broker's builders, moved: `initializeGlobalVault`, `initializeEphemeralAta`, `depositSplTokens`, `delegateEphemeralAta`, `undelegateEphemeralAta`, `withdrawSplTokens` (optional `destination`), the PDAs, `decodeEata`, `decodeGlobalVault` | Broker: delete `clients/broker/src/espl.ts` and import these; the argument `user` is now `owner` in `initializeEphemeralAta`, `depositSplTokens` and `delegateEphemeralAta` |
 | `scripts/lib.mjs` `send` | A failure's message prints the error's integers as numbers (`"Custom":28690`, was `"Custom":"28690"`), and the thrown error carries `signature`, `err`, `code` (a number or null) and `logs`; an eighth argument `logsFrom` (an RPC) is read for the logs when the one sent through returns none, as a private rollup's door does. `customCode(failure)` is exported here and from `rollup-kit-web` | Buffer (`scripts/local-e2e.mjs`, the `"Custom":"?(\d+)` parse), Chit (`scripts/local-e2e.mjs`, `refusal`), Depthmark (`scripts/local-e2e.mjs`, `UNAUTHORIZED` and `MISSING_PAGE`), Broker (`scripts/local-e2e.mjs` `refused` and `rollupLogs`, `scripts/devnet-e2e.mjs`): read `error.code` or `customCode(error)` instead of matching text, and pass the rollup's own RPC as `logsFrom` to door sends instead of a hand-made fallback |

@@ -76,6 +76,7 @@ describe("script helpers", () => {
   async function opened(wire: Uint8Array) {
     const transaction = getTransactionDecoder().decode(wire);
     const message = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+    if (!("instructions" in message)) throw new Error("not a legacy or version 0 message");
     const signers = message.staticAccounts.slice(0, message.header.numSignerAccounts);
     const valid = await Promise.all(
       signers.map(async (signer) => {

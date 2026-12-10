@@ -28,18 +28,19 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.build.json && vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.kit5.json",
+    "test": "tsc -p tsconfig.build.json && vitest run && SOLANA_KIT=5 vitest run",
     "check:secrets": "bash scripts/secret-scan.sh",
     "build:counter": "cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
     "generate:fixtures": "pnpm run build:counter && GENERATE_FIXTURES=1 cargo test -p counter --features runtime-tests --test abi_fixtures",
     "check:fixtures": "pnpm run build:counter && cargo test -p counter --features runtime-tests --test abi_fixtures"
   },
   "peerDependencies": {
-    "@solana/kit": "^5.5.1"
+    "@solana/kit": "^5.5.1 || ^8.6.0"
   },
   "devDependencies": {
-    "@solana/kit": "5.5.1",
+    "@solana/kit": "8.6.0",
+    "@solana/kit-5": "npm:@solana/kit@5.5.1",
     "@types/node": "24.10.1",
     "typescript": "5.8.3",
     "vitest": "5.0.1"

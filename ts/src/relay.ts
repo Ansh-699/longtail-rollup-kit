@@ -58,6 +58,8 @@ export interface RelayRequest {
 export async function decodeRelayRequest(wire: Uint8Array): Promise<RelayRequest> {
   const transaction = getTransactionDecoder().decode(wire);
   const message = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+  // @solana/kit 8 also decodes version 1 messages, which carry no instruction list.
+  if (!("instructions" in message)) throw new Error("Only legacy and version 0 transactions are accepted.");
   if ("addressTableLookups" in message && (message.addressTableLookups?.length ?? 0) > 0) throw new Error("Address lookup tables are not accepted.");
   const accounts = message.staticAccounts;
   const { numSignerAccounts, numReadonlySignerAccounts, numReadonlyNonSignerAccounts } = message.header;
