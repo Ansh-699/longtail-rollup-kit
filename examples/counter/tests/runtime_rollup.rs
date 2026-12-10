@@ -19,8 +19,7 @@
 mod common;
 use common::*;
 use rollup_kit::magicblock::{
-    encode_commit, encode_commit_indices, fee_vault_address, ACTION_COMPUTE_UNITS,
-    ACTION_ESCROW_INDEX,
+    encode_commit_indices, fee_vault_address, ACTION_COMPUTE_UNITS, ACTION_ESCROW_INDEX,
 };
 use rollup_kit::pinocchio::error::ProgramError;
 use rollup_kit_test::magic::args::{
