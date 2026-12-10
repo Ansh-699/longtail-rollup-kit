@@ -193,9 +193,14 @@ fn schedule(
     env.send_payer(env.ix(data, accounts))
 }
 
+/// The rollup slot the crank tests run at: far from 0, where a crank due
+/// "from slot 0" would run once a slot until it caught up.
+const NOW: u64 = 176;
+
 #[test]
 fn schedule_creates_one_crank_that_calls_tick() {
     let mut env = setup();
+    env.svm.warp_to_slot(NOW);
     let crank_address = crank::crank_address(&book(), &CRANK_SEED);
 
     // The wrong crank address, a zero interval or the wrong Hydra program.
@@ -217,14 +222,14 @@ fn schedule_creates_one_crank_that_calls_tick() {
     let meta = schedule(&mut env, 20, schedule_accounts(crank_address)).expect("Schedule");
     let calls = recorded_calls(&meta, &HYDRA);
     assert_eq!(calls.len(), 1);
-    // Hydra `Create`: discriminator, seed, authority (none), start slot,
-    // interval, remaining (0 = forever), tip, compute limit, then the one
-    // scheduled instruction: account count, data length, program, metas
-    // (flag 2 = writable), data.
+    // Hydra `Create`: discriminator, seed, authority (none), start slot
+    // (one interval from now), interval, remaining (0 = forever), tip,
+    // compute limit, then the one scheduled instruction: account count,
+    // data length, program, metas (flag 2 = writable), data.
     let mut expected = vec![0u8];
     expected.extend_from_slice(&CRANK_SEED);
     expected.extend_from_slice(&[0; 32]);
-    for value in [0u64, 20, 0, 0] {
+    for value in [NOW + 20, 20, 0, 0] {
         expected.extend_from_slice(&value.to_le_bytes());
     }
     expected.extend_from_slice(&0u32.to_le_bytes());
@@ -259,6 +264,7 @@ fn schedule_creates_one_crank_that_calls_tick() {
 #[test]
 fn a_bounded_schedule_carries_its_number_of_runs() {
     let mut env = setup();
+    env.svm.warp_to_slot(NOW);
     let crank_address = crank::crank_address(&book(), &CRANK_SEED);
     let bounded = |env: &mut Env, runs: &[u8]| {
         let mut data = vec![SCHEDULE];
@@ -286,7 +292,7 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
     let args = crank::CreateArgs {
         seed: CRANK_SEED,
         authority: [0; 32],
-        start_slot: 0,
+        start_slot: NOW + 20,
         interval_slots: 20,
         remaining: 3,
         priority_tip: 0,
@@ -300,8 +306,9 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
     let mut expected = [0u8; crank::SCHEDULE_DATA_MAX];
     let len = args.write_to(&mut expected);
     assert_eq!(calls[0].data, &expected[..len]);
-    // Runs left sit after the discriminator, seed, authority, start slot
-    // and interval.
+    // The start slot, the interval and the runs left sit after the
+    // discriminator, the seed and the authority.
+    assert_eq!(calls[0].data[65..73], (NOW + 20).to_le_bytes());
     assert_eq!(calls[0].data[81..89], 3u64.to_le_bytes());
     assert_eq!(
         seen(&calls[0]),
@@ -313,6 +320,44 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
         ]
     );
     assert_eq!(env.get::<Book>(&book()).crank, crank_address.to_bytes());
+}
+
+#[test]
+fn an_explicit_first_run_is_sent_as_given_but_never_in_the_past() {
+    let mut env = setup();
+    env.svm.warp_to_slot(NOW);
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let at = |env: &mut Env, interval: u64, runs: u64, start: u64| {
+        let mut data = vec![SCHEDULE];
+        for value in [interval, runs, start] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        env.send_payer(env.ix(data, schedule_accounts(crank_address)))
+    };
+    // A first run already due would be followed by one a slot until the
+    // crank caught up.
+    assert_err(at(&mut env, 20, 0, NOW - 1), KitError::InvalidValue);
+    assert_err(at(&mut env, 20, 0, 0), KitError::InvalidValue);
+    assert_eq!(env.get::<Book>(&book()).crank, [0; 32], "nothing was set");
+
+    // Now is allowed, and zero runs is forever here.
+    let meta = at(&mut env, 20, 0, NOW).expect("Schedule at a slot");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].data[65..73], NOW.to_le_bytes());
+    assert_eq!(calls[0].data[73..81], 20u64.to_le_bytes());
+    assert_eq!(calls[0].data[81..89], 0u64.to_le_bytes());
+}
+
+#[test]
+fn a_first_run_past_the_last_slot_is_refused() {
+    let mut env = setup();
+    env.svm.warp_to_slot(NOW);
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    assert_err(
+        schedule(&mut env, u64::MAX, schedule_accounts(crank_address)),
+        KitError::ArithmeticOverflow,
+    );
 }
 
 #[test]

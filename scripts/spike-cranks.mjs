@@ -8,6 +8,10 @@
 //   LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh "<id>=<dir>/sealed.so" -- \
 //     node scripts/spike-cranks.mjs --program <id> --send
 //
+// The crank's first run is one interval after Schedule, and the script
+// checks that each run lands no earlier than its own interval, from the
+// slots of the rollup's own transactions.
+//
 // Randomness: inside the rollup a wallet cannot pay for a request. Accounts
 // the rollup does not own are read-only there, so the VRF program's fee
 // transfer fails with "Account is immutable" (seen 10 Dec 2026). The script
@@ -101,12 +105,14 @@ const tick = instruction(program, new Data(OP.TICK), [w(book), r(INSTRUCTIONS_SY
 const direct = await refused("ER Tick sent by a wallet", er, [tick], payer);
 check("Tick from a wallet instead of the crank is refused", direct !== null, direct ?? "it was accepted");
 
-// Crank: Tick every `interval` rollup slots, `runs` times, sponsored by the book.
-await send(o, er, `ER Schedule (every ${o.interval} slots, ${o.runs} runs)`, [
+// Crank: Tick every `interval` rollup slots, `runs` times, sponsored by the
+// book, the first run one interval after Schedule.
+const scheduled = await send(o, er, `ER Schedule (every ${o.interval} slots, ${o.runs} runs)`, [
   instruction(program, new Data(OP.SCHEDULE).u64(o.interval).u64(o.runs), [
     w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID), r(INSTRUCTIONS_SYSVAR),
   ]),
 ], payer);
+const scheduledAt = (await er.getSignatureStatuses([scheduled.signature]).send()).value[0]?.slot;
 const crankAccount = await accountBytes(er, crank);
 check("the crank exists in the rollup, owned by Hydra", crankAccount?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `${crankAccount?.data.length} bytes, owner ${crankAccount?.owner}`);
 check("the book records its crank", (await readBook(er))?.crank.every((b, i) => b === addressBytes(crank)[i]));
@@ -114,6 +120,25 @@ const fired = await until(async () => ((await readBook(er))?.ticks ?? 0n) >= run
 check(`the crank ran Tick ${runs} times on its own`, !fired.timedOut, `ticks ${(await readBook(er))?.ticks} after ${fired.ms} ms`);
 await wait(5_000);
 check("and stopped after its runs", (await readBook(er))?.ticks === runs, `ticks ${(await readBook(er))?.ticks}`);
+
+// When each run landed, from the rollup's own record of the book's
+// transactions. Hydra moves a crank's next run on by the interval after
+// each run, so run k cannot land before Schedule's slot + (k + 1) x
+// interval. With the start slot 0 the kit sent before round 4, every run
+// landed in the slots straight after Schedule, one a slot.
+const interval = BigInt(o.interval);
+const history = await er.getSignaturesForAddress(book, { limit: 100 }).send();
+const tickSlots = history
+  .filter((entry) => !entry.err && scheduledAt !== undefined && entry.slot > scheduledAt)
+  .map((entry) => entry.slot)
+  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const due = tickSlots.map((_, k) => scheduledAt + interval * BigInt(k + 1));
+check(
+  "one run per interval, the first one interval after Schedule, not one a slot",
+  scheduledAt !== undefined && tickSlots.length === Number(runs) && tickSlots.every((slot, k) => slot >= due[k]),
+  `Schedule in slot ${scheduledAt}; runs in ${tickSlots.join(", ")}; due from ${due.join(", ")}`,
+);
+console.log(`      each run landed ${tickSlots.map((slot, k) => slot - due[k]).join(", ")} slots after it was due`);
 
 // Randomness: the program asks, the oracle answers through the VRF program.
 const onDraw = instruction(program, new Data(OP.ON_DRAW).raw(new Uint8Array(32).fill(7)), [rs(payer.address), w(book)]);

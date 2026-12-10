@@ -125,6 +125,10 @@ pub mod acl {
 /// Hydra cranks: instructions the rollup runs on a schedule, unattended.
 pub mod crank {
     use super::*;
+    use pinocchio::{
+        error::ProgramError,
+        sysvars::{clock::Clock, Sysvar},
+    };
 
     pub use hydra_api::ephemeral::ID as HYDRA_EPHEMERAL_PROGRAM_ID;
     pub use hydra_api::instruction::{SchedMeta, ScheduledIx};
@@ -138,14 +142,24 @@ pub mod crank {
     pub const SCHEDULE_DATA_MAX: usize = 1 + 100 + 35 + 16 * 33 + 64;
 
     /// Schedules one instruction to run in the rollup every `interval_slots`
-    /// slots (50 ms each), forever, starting now. The crank is the ephemeral
-    /// account [`find_ephemeral_crank_pda`]`(sponsor, seed)`, paid for by
-    /// `sponsor`, which signs. `authority` may cancel it; all zeros means
-    /// nobody can.
+    /// slots (50 ms each), forever, the first run one interval from now. The
+    /// crank is the ephemeral account [`find_ephemeral_crank_pda`]`(sponsor,
+    /// seed)`, paid for by `sponsor`, which signs. `authority` may cancel
+    /// it; all zeros means nobody can.
     ///
     /// A scheduled instruction carries no signers. It proves who called it
     /// with [`require_hydra_crank`] and the instructions sysvar, and must
     /// not list the crank or the cranker among its own accounts.
+    ///
+    /// Hydra runs a crank once the rollup's slot reaches its next run and
+    /// moves the next run on by the interval after each run that succeeds,
+    /// so a crank whose first run is due at an earlier slot runs once a slot
+    /// until it catches up. Before round 4 these helpers sent start slot 0:
+    /// a crank made at slot S ran about S / interval times back to back
+    /// (on the local rollup a 20-slot crank made near slot 176 ran at 177,
+    /// 178, ... 186, then 200), which on a devnet rollup at slot millions
+    /// is hundreds of thousands of runs. [`schedule_at`] takes an explicit
+    /// first run.
     #[allow(clippy::too_many_arguments)]
     pub fn schedule(
         sponsor: &AccountView,
@@ -168,6 +182,7 @@ pub mod crank {
             hydra_program,
             seed,
             authority,
+            one_interval_from_now(interval_slots)?,
             interval_slots,
             0,
             instruction,
@@ -176,8 +191,9 @@ pub mod crank {
     }
 
     /// [`schedule`] for a crank that stops by itself: the instruction runs
-    /// `runs` times, `interval_slots` apart, and never again. Zero runs is
-    /// refused, because Hydra would read it as forever.
+    /// `runs` times, `interval_slots` apart, the first one interval from
+    /// now, and never again. Zero runs is refused, because Hydra would read
+    /// it as forever.
     #[allow(clippy::too_many_arguments)]
     pub fn schedule_runs(
         sponsor: &AccountView,
@@ -203,11 +219,56 @@ pub mod crank {
             hydra_program,
             seed,
             authority,
+            one_interval_from_now(interval_slots)?,
             interval_slots,
             runs,
             instruction,
             signers,
         )
+    }
+
+    /// [`schedule`] with the first run at `start_slot` (a rollup slot) and
+    /// `remaining` runs, zero meaning forever. A start slot in the past is
+    /// refused: Hydra would run the crank once a slot until it caught up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_at(
+        sponsor: &AccountView,
+        crank: &AccountView,
+        vault: &AccountView,
+        magic_program: &AccountView,
+        hydra_program: &AccountView,
+        seed: [u8; 32],
+        authority: [u8; 32],
+        start_slot: u64,
+        interval_slots: u64,
+        remaining: u64,
+        instruction: ScheduledIx,
+        signers: &[Signer],
+    ) -> ProgramResult {
+        if start_slot < Clock::get()?.slot {
+            return Err(Error::InvalidValue.into());
+        }
+        create(
+            sponsor,
+            crank,
+            vault,
+            magic_program,
+            hydra_program,
+            seed,
+            authority,
+            start_slot,
+            interval_slots,
+            remaining,
+            instruction,
+            signers,
+        )
+    }
+
+    fn one_interval_from_now(interval_slots: u64) -> Result<u64, ProgramError> {
+        Clock::get()?
+            .slot
+            .checked_add(interval_slots)
+            .ok_or_else(|| Error::ArithmeticOverflow.into())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -219,6 +280,7 @@ pub mod crank {
         hydra_program: &AccountView,
         seed: [u8; 32],
         authority: [u8; 32],
+        start_slot: u64,
         interval_slots: u64,
         remaining: u64,
         instruction: ScheduledIx,
@@ -240,7 +302,7 @@ pub mod crank {
             &CreateArgs {
                 seed,
                 authority,
-                start_slot: 0,
+                start_slot,
                 interval_slots,
                 remaining,
                 priority_tip: 0,

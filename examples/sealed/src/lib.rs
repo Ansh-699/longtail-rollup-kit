@@ -230,20 +230,26 @@ fn place_bid(program_id: &Address, accounts: &[AccountView], data: &mut Reader) 
 
 /// 3 `Schedule` (rollup; once): `[book (w), crank (w), magic_vault (w),
 /// magic_program, hydra_program, instructions_sysvar]`, data
-/// `interval_slots u64`, then optionally `runs u64`. Creates the crank,
-/// sponsored by the book, that calls `Tick` every `interval_slots` rollup
-/// slots: forever, or `runs` times when a count is given.
+/// `interval_slots u64`, then optionally `runs u64`, then optionally
+/// `start_slot u64`. Creates the crank, sponsored by the book, that calls
+/// `Tick` every `interval_slots` rollup slots: forever, or `runs` times when
+/// a count is given, the first run one interval from now or at
+/// `start_slot` (then `runs` 0 is forever).
 fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [book, crank_view, magic_vault, magic_program, hydra_program, instructions, ..] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let interval_slots = data.u64()?;
-    let runs = if data.0.is_empty() {
-        None
-    } else {
-        Some(data.u64()?)
+    let mut optional = || -> Result<Option<u64>, ProgramError> {
+        if data.0.is_empty() {
+            Ok(None)
+        } else {
+            data.u64().map(Some)
+        }
     };
+    let runs = optional()?;
+    let start_slot = optional()?;
     data.end()?;
     let state = load_book(book, program_id)?;
     if interval_slots == 0 || state.crank != [0; 32] {
@@ -264,8 +270,8 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
         data: &[opcode::TICK],
     };
     let signers = [Signer::from(&book_seeds)];
-    match runs {
-        None => crank::schedule(
+    match (runs, start_slot) {
+        (None, _) => crank::schedule(
             book,
             crank_view,
             magic_vault,
@@ -277,7 +283,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             tick,
             &signers,
         ),
-        Some(runs) => crank::schedule_runs(
+        (Some(runs), None) => crank::schedule_runs(
             book,
             crank_view,
             magic_vault,
@@ -285,6 +291,20 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             hydra_program,
             CRANK_SEED,
             [0; 32],
+            interval_slots,
+            runs,
+            tick,
+            &signers,
+        ),
+        (Some(runs), Some(start_slot)) => crank::schedule_at(
+            book,
+            crank_view,
+            magic_vault,
+            magic_program,
+            hydra_program,
+            CRANK_SEED,
+            [0; 32],
+            start_slot,
             interval_slots,
             runs,
             tick,

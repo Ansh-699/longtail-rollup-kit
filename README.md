@@ -24,7 +24,7 @@ Verified here means a command in this README ran and passed on 9 Dec 2026. Nothi
 | The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
 | On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
 | A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
-| A Hydra crank fires a scheduled instruction on its own and stops after its runs; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 11 of 11 checks against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
+| A Hydra crank fires a scheduled instruction on its own, once an interval from one interval after it is made, and stops after its runs; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 12 of 12 checks on 11 Dec 2026 against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
 | feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte | `pnpm test`: 26 tests, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes |
@@ -222,7 +222,9 @@ Rules that are easy to get wrong:
 | `acl::seal(account, permission, payer, vault, magic_program, permission_program, &signers)` | A private ephemeral permission with an empty member list |
 | `acl::set_members(..., private, &members, &signers)` | The same with up to 8 members |
 | `acl::{CreateEphemeralPermission, UpdateEphemeralPermission, CloseEphemeralPermission, Member, MemberFlags, permission_pda_from_permissioned_account, PERMISSION_PROGRAM_ID}` | Official types |
-| `crank::schedule(sponsor, crank, vault, magic_program, hydra_program, seed, authority, interval_slots, ScheduledIx, &signers)` | One instruction, forever, on an ephemeral Hydra crank |
+| `crank::schedule(sponsor, crank, vault, magic_program, hydra_program, seed, authority, interval_slots, ScheduledIx, &signers)` | One instruction, forever, on an ephemeral Hydra crank, the first run one interval from now |
+| `crank::schedule_runs(..., interval_slots, runs, ScheduledIx, &signers)` | The same, `runs` times |
+| `crank::schedule_at(..., authority, start_slot, interval_slots, remaining, ScheduledIx, &signers)` | The first run at `start_slot` (refused if already past), `remaining` 0 = forever |
 | `crank::{require_hydra_crank, crank_address, ScheduledIx, SchedMeta, HYDRA_EPHEMERAL_PROGRAM_ID}` | A scheduled instruction has no signers and proves its caller from the instructions sysvar |
 
 The feature turns on pinocchio's `alloc` and `account-resize` for the whole build. The official crate needs a global allocator to exist; `no_allocator!()` is enough for the calls above.
@@ -293,6 +295,16 @@ Additions only; nothing above changed its name, signature or bytes.
 | `scripts/lib.mjs` | `createMint`, `createTokenAccount`, `mintTo` |
 
 Every feed-kit decoder is checked against the live API by `cargo test -p feed-kit --test live -- --ignored` (9 tests, passed on 10 Dec 2026 with a paid key).
+
+### Changed in round 4 (11 Dec 2026)
+
+What a product must change is in the last column.
+
+| Where | What | A product |
+| --- | --- | --- |
+| `per::crank::schedule`, `schedule_runs` | The first run is one interval after the slot the crank is made in. They sent start slot 0, so a crank made at rollup slot S ran about S / interval times back to back first | Nothing to call differently. Delete a copy that only added a start slot (Depthmark's `kit_gaps::schedule_crank_at`), or call `schedule_at` |
+| `per::crank::schedule_at` (new) | An explicit first run and number of runs (0 = forever); a first run already past is refused with `InvalidValue` | Use it instead of calling `crank::ephemeral::create` with `start_slot: 0` |
+| `scripts/local-rollup.sh` | One run at a time: a lock outside every repository, waiting up to `LOCAL_ROLLUP_WAIT` seconds (exit 75 when it gives up) | Nothing; a waiting caller prints whose run it waits for |
 
 ## How Solana is used
 
@@ -382,7 +394,7 @@ LOCAL_ROLLUP_CRANKER=1 LOCAL_ROLLUP_VRF=both scripts/local-rollup.sh "$ID=<dir>/
 
 | Question | Measured locally |
 | --- | --- |
-| Does a scheduled crank fire with nobody sending anything? | Yes: `Schedule` with 5 runs every 20 rollup slots, and `Tick` ran 5 times within about a second, then stopped |
+| Does a scheduled crank fire with nobody sending anything? | Yes: `Schedule` in rollup slot 60 with 5 runs every 20 slots, and `Tick` ran in slots 81, 101, 121, 141 and 161, each one slot after it was due (5 s in all), then stopped (11 Dec 2026). The 10 Dec reading, "`Tick` ran 5 times within about a second", was wrong: the kit then sent start slot 0, Hydra ran the crank once a slot to catch up from slot 0, and the run used up its 5 runs in the burst |
 | Can a wallet send the cranked instruction itself? | No: `require_hydra_crank` refuses it |
 | Can a wallet forge the VRF callback? | No: only the VRF program's identity for this program is accepted |
 | Can a wallet pay for a randomness request inside the rollup? | **No.** The VRF program's fee transfer from the wallet fails with "Account is immutable": accounts the rollup does not own are read-only there. Ask for randomness on Solana before delegating (as Chit does), or pay from a delegated PDA |
