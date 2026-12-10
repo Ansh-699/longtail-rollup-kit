@@ -1,6 +1,6 @@
 import { AccountRole, address, generateKeyPairSigner, getCompiledTransactionMessageDecoder, getPublicKeyFromAddress, getTransactionDecoder, signatureBytes, verifySignature, type Address } from "@solana/kit";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -185,4 +185,53 @@ describe("secret scan", () => {
       expect(found.out, path).not.toContain("a1B2a1B2");
     }
   });
+});
+
+describe("local-rollup launcher lock", () => {
+  const script = fileURLToPath(new URL("../../scripts/local-rollup.sh", import.meta.url));
+  /** Runs the launcher with `env`; resolves to its exit code and stderr. Nothing here gets far enough to start a validator. */
+  const launch = (env: Record<string, string>) =>
+    new Promise<{ code: number; err: string }>((resolve) => {
+      execFile("bash", [script, "X=/dev/null", "--", "true"], { env: { ...process.env, ...env } }, (error, _out, err) =>
+        resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, err }),
+      );
+    });
+  /** Holds the lock for `seconds`; resolves once it is held. */
+  const hold = (lock: string, seconds: number) =>
+    new Promise<void>((resolve) => {
+      const holder = spawn("bash", ["-c", 'exec 9<>"$1"; flock 9; echo held; sleep "$2"', "_", lock, String(seconds)]);
+      holder.stdout.once("data", () => resolve());
+    });
+
+  it("waits for the run that holds it, names that run, and gives up touching nothing", async () => {
+    const root = mkdtempSync(join(tmpdir(), "local-rollup-lock-"));
+    const lock = join(root, "lock");
+    const env = { LOCAL_ROLLUP_LOCK: lock, LOCAL_ROLLUP_DIR: join(root, "rollup"), LOCAL_ROLLUP_MIN_FREE_GB: "1000000" };
+    try {
+      writeFileSync(`${lock}.who`, "pid 1 in /elsewhere: the first run");
+      await hold(lock, 3);
+      const refused = await launch({ ...env, LOCAL_ROLLUP_WAIT: "1" });
+      expect(refused.code).toBe(75);
+      expect(refused.err).toContain("waiting up to 1 s");
+      expect(refused.err).toContain("the first run");
+      expect(refused.err).toContain("gave up");
+      expect(existsSync(join(root, "rollup")), "nothing touched").toBe(false);
+
+      // Waiting long enough, it takes the lock once the first run lets go,
+      // and only then reaches its own checks (here the free-space guard).
+      await hold(lock, 1);
+      const waited = await launch({ ...env, LOCAL_ROLLUP_WAIT: "20" });
+      expect(waited.err).toContain("got the lock after");
+      expect(waited.err).toContain("needs 1000000 GB free");
+      expect(waited.code).toBe(1);
+      expect(readFileSync(`${lock}.who`, "utf8")).toContain("X=/dev/null -- true");
+
+      // A free lock is taken at once.
+      const free = await launch(env);
+      expect(free.err).not.toContain("waiting");
+      expect(free.err).toContain("needs 1000000 GB free");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

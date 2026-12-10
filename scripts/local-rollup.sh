@@ -29,9 +29,16 @@
 # 2026; AccountsDB itself takes a few MB). Keep that on a real disk: on a
 # tmpfs /tmp it eats RAM and can hit a quota. LOCAL_ROLLUP_MIN_FREE_GB
 # (default 8.6) is the free space required before starting.
+#
+# One run at a time on this machine: the ports are fixed. A second caller
+# waits for the first to finish, up to LOCAL_ROLLUP_WAIT seconds (default
+# 7200), on a lock file outside every repository (LOCAL_ROLLUP_LOCK, default
+# ~/.cache/rollup-kit/local-rollup.lock), and says whose run it waits for.
+# A caller that gives up exits with 75 and touches nothing.
 set -euo pipefail
 
 dir=${LOCAL_ROLLUP_DIR:-$PWD/.local-rollup}
+invocation="$*"
 programs=()
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do
   programs+=(--bpf-program "${1%%=*}" "$(realpath "${1#*=}")")
@@ -42,6 +49,23 @@ if [ $# -eq 0 ]; then
   echo "usage: $0 <program id>=<program.so> [...] -- <command> [args]" >&2
   exit 2
 fi
+
+lock=${LOCAL_ROLLUP_LOCK:-$HOME/.cache/rollup-kit/local-rollup.lock}
+mkdir -p "$(dirname "$lock")"
+# The validators inherit the lock, so validators that outlive a killed
+# launcher still hold it: nobody starts against ports they occupy.
+exec 9<>"$lock"
+if ! flock -n 9; then
+  wait_s=${LOCAL_ROLLUP_WAIT:-7200}
+  echo "local-rollup: waiting up to $wait_s s for the run that holds $lock ($(cat "$lock.who" 2>/dev/null || echo "holder unknown"))" >&2
+  waited=$SECONDS
+  if ! flock -w "$wait_s" 9; then
+    echo "local-rollup: gave up after $wait_s s; that run still holds $lock" >&2
+    exit 75
+  fi
+  echo "local-rollup: got the lock after $((SECONDS - waited)) s" >&2
+fi
+echo "pid $$ in $PWD since $(date '+%F %T'): $invocation" >"$lock.who"
 
 mkdir -p "$dir"
 free_kb=$(df --output=avail -k "$dir" | tail -1)
@@ -152,4 +176,5 @@ if [ -n "${LOCAL_ROLLUP_CRANKER:-}" ]; then
 fi
 cd "$OLDPWD"
 
-"$@"
+# The command does not hold the lock; this script does until it has cleaned up.
+"$@" 9>&-
