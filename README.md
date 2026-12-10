@@ -330,7 +330,7 @@ scripts/local-rollup.sh "$ID=<dir>/counter.so" -- \
   node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --send
 ```
 
-`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both. The rollup preallocates about 8 GB, so it wants 10 GB free on a real disk. On 9 Dec 2026 all 17 checks passed. What the run showed:
+`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both. The rollup preallocates 8.1 GB (two 4 GiB ledger files, whatever the superblock length), so it wants 8.6 GB free on a real disk (`LOCAL_ROLLUP_MIN_FREE_GB`). On 9 Dec 2026 all 17 checks passed. What the run showed:
 
 | Fact | Measured locally |
 | --- | --- |

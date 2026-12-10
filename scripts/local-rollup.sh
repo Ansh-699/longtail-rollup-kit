@@ -23,9 +23,12 @@
 # on the default queue Cuj97gg...; "er" watches the rollup; "both" runs one of
 # each. Its default identity is the oracle the preloaded queues name.
 #
-# The rollup preallocates about 8 GB under LOCAL_ROLLUP_DIR (default
-# ./.local-rollup). Keep that on a real disk: on a tmpfs /tmp it eats RAM
-# and can hit a quota.
+# The rollup preallocates 8.1 GB under LOCAL_ROLLUP_DIR (default
+# ./.local-rollup): two 4 GiB files, executions.db and blockstore.db, in its
+# first ledger superblock, whatever the superblock length (measured 10 Dec
+# 2026; AccountsDB itself takes a few MB). Keep that on a real disk: on a
+# tmpfs /tmp it eats RAM and can hit a quota. LOCAL_ROLLUP_MIN_FREE_GB
+# (default 8.6) is the free space required before starting.
 set -euo pipefail
 
 dir=${LOCAL_ROLLUP_DIR:-$PWD/.local-rollup}
@@ -42,8 +45,9 @@ fi
 
 mkdir -p "$dir"
 free_kb=$(df --output=avail -k "$dir" | tail -1)
-if [ "$free_kb" -lt $((10 * 1024 * 1024)) ]; then
-  echo "local-rollup: needs 10 GB free under $dir, found $((free_kb / 1024 / 1024)) GB" >&2
+need_kb=$(awk -v gb="${LOCAL_ROLLUP_MIN_FREE_GB:-8.6}" 'BEGIN { printf "%d", gb * 1024 * 1024 }')
+if [ "$free_kb" -lt "$need_kb" ]; then
+  echo "local-rollup: needs ${LOCAL_ROLLUP_MIN_FREE_GB:-8.6} GB free under $dir (the rollup preallocates 8.1 GB), found $(awk -v kb="$free_kb" 'BEGIN { printf "%.1f", kb / 1048576 }') GB" >&2
   exit 1
 fi
 
