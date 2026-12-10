@@ -13,23 +13,23 @@ Shared plumbing for Solana programs that keep their state in a MagicBlock epheme
 
 ## What is verified and what is not
 
-Verified here means a command in this README ran and passed on 9 Dec 2026. Nothing has touched devnet or mainnet.
+Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 2026 as each row says. Nothing has touched devnet or mainnet.
 
 | Claim | How it was checked |
 | --- | --- |
-| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 14 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
-| The counter builds for SBF and every instruction runs, refusals included | `cargo test -p counter --features runtime-tests`: 24 local-mode tests on the built `.so` |
-| Delegate-on-create works against the real delegation program | 3 of the 13 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
+| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 16 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
+| The counter builds for SBF and every instruction runs, refusals included, its `Init` only by the upgrade authority | `cargo test -p counter --features runtime-tests`: 27 local-mode tests on the built `.so` |
+| Delegate-on-create works against the real delegation program | 3 of the 16 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
-| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 10 tests, the calls against recorders |
+| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 17 tests, the calls against recorders, each pinned to the official crate's bytes or, where the kit builds the call itself, to what the deployed program accepted on the local rollup |
 | On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
 | A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
 | A Hydra crank fires a scheduled instruction on its own, once an interval from one interval after it is made, and stops after its runs; a program cancels its crank and gets the rent back; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 16 of 16 checks on 11 Dec 2026 against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
 | Ephemeral token accounts: a vault, an eata each for a wallet and a program's custodian PDA, deposits, delegation, a transfer inside the rollup, undelegation by the owner only, withdrawal; the deployed sizes (eata 80 bytes, vault 65) and the two builders the official crate gets wrong | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-espl.mjs ... --send`: 14 of 14 checks on 11 Dec 2026, the wallet through `rollup-kit-web`, the custodian through `per::spl` by CPI |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
-| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint | `cargo test -p feed-kit`: 44 tests, HTTP ones against local mock servers |
+| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint, the top-up's in-flight check | `cargo test -p feed-kit`: 60 tests (39 unit, 21 client), HTTP ones against local mock servers |
 | The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 53 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
-| The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant |
+| The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant. Round 4: 6 of `require_upgrade_authority` and 4 of the top-up's in-flight check, all killed |
 
 Not verified, because it needs devnet, a key or a device:
 
@@ -65,11 +65,12 @@ cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entry
 cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
 # Tests
-cargo test -p rollup-kit                              # 8 unit + 14 encoding
-cargo test -p rollup-kit-test                         # 7, the harness on itself
-cargo test -p counter --features runtime-tests        # 24 local + 13 rollup + 1 fixtures; needs counter.so
-cargo test -p sealed --features runtime-tests         # 10; needs sealed.so
-cargo test -p feed-kit                                # 32 unit + 12 client
+cargo test -p rollup-kit                              # 8 unit + 16 encoding (9 unit with --features per)
+cargo test -p rollup-kit-test                         # 11, the harness on itself
+cargo test -p counter --features runtime-tests        # 27 local + 16 rollup + 1 fixtures; needs counter.so
+cargo test -p sealed --features runtime-tests         # 17; needs sealed.so
+cargo test -p feed-kit                                # 39 unit + 21 client (+ 9 live, ignored)
+# REQUIRE_REAL_DLP=1 makes a missing delegation program a failure, not a skip
 
 pnpm install        # also builds dist/ (prepare)
 pnpm test           # 53, on @solana/kit 8.6.0 and again on 5.5.1
@@ -409,7 +410,7 @@ Three things a product must design around:
 * **A wallet's own list of rollup signatures is visible to others** (`getSignaturesForAddress` of the bidder returned its signatures). The contents are hidden, but that a wallet sent something, and when, is not. If who bid must stay secret, have every member send a transaction each round.
 * **The bidder cannot read their bid back** from the chain, so the app has to remember it.
 
-What this run cannot show: that the operator cannot read the account. Locally the rollup's own port is open, and the script uses it to check results; on MagicBlock's private rollup that port is inside a TEE, which only the devnet TEE endpoint can demonstrate. Not run anywhere yet: `Draw` getting its VRF callback, and an ephemeral token account entering the rollup, moving and coming back. If the devnet TEE run contradicts the table, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
+What this run cannot show: that the operator cannot read the account. Locally the rollup's own port is open, and the script uses it to check results; on MagicBlock's private rollup that port is inside a TEE, which only the devnet TEE endpoint can demonstrate. Since run elsewhere: a VRF callback on Solana (Chit, see Spike 2b) and ephemeral token accounts into the rollup and back (Spike 3). If the devnet TEE run contradicts the table, the fallback is a hash commit and reveal on an ordinary rollup, which needs nothing from the `per` feature.
 
 ### Spike 2b: a crank, and who can pay for randomness (passes locally)
 
@@ -418,7 +419,7 @@ LOCAL_ROLLUP_CRANKER=1 LOCAL_ROLLUP_VRF=both scripts/local-rollup.sh "$ID=<dir>/
   node scripts/spike-cranks.mjs --program "$ID" --send
 ```
 
-`LOCAL_ROLLUP_CRANKER=1` starts Hydra's crank runner against the rollup (a throwaway key, funded and delegated by the runner itself); `LOCAL_ROLLUP_VRF=base`, `er` or `both` starts MagicBlock's VRF oracle against the Solana validator, the rollup, or both. On 10 Dec 2026 all 11 checks passed:
+`LOCAL_ROLLUP_CRANKER=1` starts Hydra's crank runner against the rollup (a throwaway key, funded and delegated by the runner itself); `LOCAL_ROLLUP_VRF=base`, `er` or `both` starts MagicBlock's VRF oracle against the Solana validator, the rollup, or both. That oracle answers only its own queues (`GKE6d7iv…`, the official crate's `DEFAULT_TEST_QUEUE`, and `Sc9MJ…`), never the default queue `Cuj97gg…`. On 11 Dec 2026 all 16 checks passed:
 
 | Question | Measured locally |
 | --- | --- |
@@ -430,7 +431,9 @@ LOCAL_ROLLUP_CRANKER=1 LOCAL_ROLLUP_VRF=both scripts/local-rollup.sh "$ID=<dir>/
 | Can a wallet forge the VRF callback? | No: only the VRF program's identity for this program is accepted |
 | Can a wallet pay for a randomness request inside the rollup? | **No.** The VRF program's fee transfer from the wallet fails with "Account is immutable": accounts the rollup does not own are read-only there. Ask for randomness on Solana before delegating (as Chit does), or pay from a delegated PDA |
 
-The crank account is 223 bytes, owned by Hydra's ephemeral program (`eHyd5…`), at `["crank", payer, seed]`. Still not run: a VRF callback arriving (on Solana or in the rollup), and ephemeral token accounts.
+The crank account is owned by Hydra's ephemeral program (`eHyd5…`), at `["crank", payer, seed]`, and its size depends on the instruction it schedules: 120 bytes of header plus the instruction (2 + 33 a meta + 32 + 2 + its data). The sealed example's `Tick` over two accounts makes 223 bytes; Chit's tick over eight accounts, 421; Buffer's sample, 225; Depthmark's level crank over one board page, 289. Its ephemeral rent is `(len + 60) * 32`.
+
+A VRF callback has run on Solana with the local oracle: Chit asked on the test queue (`GKE6d7iv…`, through its local-only `local-vrf` build) and the callback drew the order 406 to 407 ms after the request (10 Dec 2026). A callback inside the rollup, and a draw on the default queue, which only MagicBlock's oracle serves, have not run.
 
 ### Spike 3: ephemeral token accounts (passes locally)
 
