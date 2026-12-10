@@ -222,13 +222,13 @@ fn schedule_creates_one_crank_that_calls_tick() {
     let meta = schedule(&mut env, 20, schedule_accounts(crank_address)).expect("Schedule");
     let calls = recorded_calls(&meta, &HYDRA);
     assert_eq!(calls.len(), 1);
-    // Hydra `Create`: discriminator, seed, authority (none), start slot
+    // Hydra `Create`: discriminator, seed, authority (the book), start slot
     // (one interval from now), interval, remaining (0 = forever), tip,
     // compute limit, then the one scheduled instruction: account count,
     // data length, program, metas (flag 2 = writable), data.
     let mut expected = vec![0u8];
     expected.extend_from_slice(&CRANK_SEED);
-    expected.extend_from_slice(&[0; 32]);
+    expected.extend_from_slice(book().as_ref());
     for value in [NOW + 20, 20, 0, 0] {
         expected.extend_from_slice(&value.to_le_bytes());
     }
@@ -291,7 +291,7 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
     ];
     let args = crank::CreateArgs {
         seed: CRANK_SEED,
-        authority: [0; 32],
+        authority: book().to_bytes(),
         start_slot: NOW + 20,
         interval_slots: 20,
         remaining: 3,
@@ -358,6 +358,73 @@ fn a_first_run_past_the_last_slot_is_refused() {
         schedule(&mut env, u64::MAX, schedule_accounts(crank_address)),
         KitError::ArithmeticOverflow,
     );
+}
+
+fn cancel_accounts(crank_address: Address) -> Vec<AccountMeta> {
+    vec![
+        w(book()),
+        w(crank_address),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+        r(HYDRA),
+    ]
+}
+
+#[test]
+fn cancel_has_hydra_refund_the_book_and_frees_the_schedule() {
+    let mut env = setup();
+    env.svm.warp_to_slot(NOW);
+    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let cancel = |env: &mut Env, accounts: Vec<AccountMeta>| {
+        env.send_payer(env.ix(vec![CANCEL], accounts))
+    };
+    // No crank yet.
+    assert_err(
+        cancel(&mut env, cancel_accounts(crank_address)),
+        KitError::InvalidAccount,
+    );
+    schedule(&mut env, 20, schedule_accounts(crank_address)).unwrap();
+    // The recorder does not create the crank: stage Hydra's account.
+    env.install(crank_address, vec![0; 223], HYDRA);
+
+    // Another crank, the wrong vault, Magic or Hydra program.
+    for (index, wrong, error) in [
+        (1, w(MAGIC_VAULT), KitError::InvalidAccount),
+        (2, w(SYSTEM), KitError::MagicBlockInvalidAccount),
+        (3, r(SYSTEM), KitError::MagicBlockInvalidAccount),
+        (4, r(SYSTEM), KitError::MagicBlockInvalidAccount),
+    ] {
+        let mut bad = cancel_accounts(crank_address);
+        bad[index] = wrong;
+        assert_err(cancel(&mut env, bad), error);
+    }
+
+    let meta = cancel(&mut env, cancel_accounts(crank_address)).expect("Cancel");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    // Hydra's ephemeral `Cancel` (2): the authority signing, the crank, the
+    // refund's recipient (the authority again), the vault, the Magic
+    // program, as hydra-api 0.2.2 builds it.
+    assert_eq!(calls[0].data, [2]);
+    assert_eq!(
+        seen(&calls[0]),
+        [
+            (book(), true, true),
+            (crank_address, false, true),
+            (book(), true, true),
+            (MAGIC_VAULT, false, true),
+            (MAGIC_PROGRAM, false, false),
+        ]
+    );
+    assert_eq!(env.get::<Book>(&book()).crank, [0; 32]);
+
+    // Free again: a new crank, and once Hydra has closed it (no account
+    // left), Cancel only forgets it.
+    schedule(&mut env, 20, schedule_accounts(crank_address)).expect("a new crank");
+    env.set_owner(crank_address, SYSTEM);
+    let meta = cancel(&mut env, cancel_accounts(crank_address)).expect("forget");
+    assert!(recorded_calls(&meta, &HYDRA).is_empty());
+    assert_eq!(env.get::<Book>(&book()).crank, [0; 32]);
 }
 
 #[test]
@@ -679,7 +746,7 @@ fn withdraw_tokens_puts_the_owner_first() {
 #[test]
 fn unknown_instructions_are_refused() {
     let mut env = setup();
-    for data in [vec![], vec![99], vec![255]] {
+    for data in [vec![], vec![12], vec![99], vec![255]] {
         let ix = env.ix(data, vec![w(book())]);
         assert_err(env.send_payer(ix), Error::InvalidInstruction);
     }

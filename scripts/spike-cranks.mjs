@@ -10,7 +10,9 @@
 //
 // The crank's first run is one interval after Schedule, and the script
 // checks that each run lands no earlier than its own interval, from the
-// slots of the rollup's own transactions.
+// slots of the rollup's own transactions. Then it cancels the finished
+// crank, schedules one that runs forever and cancels that, checking the
+// rent comes back to the book and the runs stop.
 //
 // Randomness: inside the rollup a wallet cannot pay for a request. Accounts
 // the rollup does not own are read-only there, so the VRF program's fee
@@ -26,7 +28,7 @@ const VRF_PROGRAM_ID = address("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 const SLOT_HASHES_SYSVAR = address("SysvarS1otHashes111111111111111111111111111");
 const CRANK_SEED = new TextEncoder().encode("sealed-tick-00000000000000000000");
-const OP = { INIT: 0, SCHEDULE: 3, TICK: 4, DRAW: 5, ON_DRAW: 6 };
+const OP = { INIT: 0, SCHEDULE: 3, TICK: 4, DRAW: 5, ON_DRAW: 6, CANCEL: 11 };
 
 const o = options({
   program: process.env.SEALED_PROGRAM_ID,
@@ -139,6 +141,43 @@ check(
   `Schedule in slot ${scheduledAt}; runs in ${tickSlots.join(", ")}; due from ${due.join(", ")}`,
 );
 console.log(`      each run landed ${tickSlots.map((slot, k) => slot - due[k]).join(", ")} slots after it was due`);
+
+// Cancel: Hydra closes the crank and refunds its rent to its authority,
+// here the book, a delegated account (a wallet could not take the refund
+// in the rollup).
+const lamportsOf = async (account) => (await accountBytes(er, account))?.lamports ?? 0n;
+const crankRent = (len) => BigInt((len + 60) * 32);
+const cancelIx = instruction(program, new Data(OP.CANCEL), [w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID)]);
+const finished = await accountBytes(er, crank);
+console.log(`      after its runs the crank ${finished ? `still exists (${finished.data.length} bytes)` : "is gone: Hydra closed it"}`);
+let bookBefore = await lamportsOf(book);
+await send(o, er, "ER Cancel (the finished crank)", [cancelIx], payer);
+const refundFinished = (await lamportsOf(book)) - bookBefore;
+check(
+  "Cancel of the finished crank clears it and refunds its rent to the book",
+  (await accountBytes(er, crank)) === null && (await readBook(er))?.crank.every((b) => b === 0) && refundFinished === (finished ? crankRent(finished.data.length) : 0n),
+  `${refundFinished} lamports back`,
+);
+
+const forever = await send(o, er, `ER Schedule (every ${o.interval} slots, forever)`, [
+  instruction(program, new Data(OP.SCHEDULE).u64(o.interval), [
+    w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID), r(INSTRUCTIONS_SYSVAR),
+  ]),
+], payer);
+const foreverCrank = await accountBytes(er, crank);
+const again = await until(async () => ((await readBook(er))?.ticks ?? 0n) >= runs + 2n, 30_000);
+check("a forever crank on the same seed runs", !again.timedOut && foreverCrank?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `ticks ${(await readBook(er))?.ticks} after ${again.ms} ms (${forever ? "scheduled" : ""})`);
+bookBefore = await lamportsOf(book);
+await send(o, er, "ER Cancel (the forever crank)", [cancelIx], payer);
+const refund = (await lamportsOf(book)) - bookBefore;
+const ticksAtCancel = (await readBook(er))?.ticks;
+check(
+  "Cancel closes the running crank and refunds exactly (len + 60) x 32 lamports to the book",
+  (await accountBytes(er, crank)) === null && refund === crankRent(foreverCrank.data.length),
+  `${refund} lamports back for ${foreverCrank?.data.length} bytes`,
+);
+await wait(Number(o.interval) * 50 * 4);
+check("and it runs no more", (await readBook(er))?.ticks === ticksAtCancel, `ticks ${ticksAtCancel} at Cancel, ${(await readBook(er))?.ticks} four intervals later`);
 
 // Randomness: the program asks, the oracle answers through the VRF program.
 const onDraw = instruction(program, new Data(OP.ON_DRAW).raw(new Uint8Array(32).fill(7)), [rs(payer.address), w(book)]);

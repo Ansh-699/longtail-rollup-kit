@@ -30,6 +30,16 @@ pub use ephemeral_rollups_pinocchio as sdk;
 pub use sdk::vrf;
 
 /// Access control of the private rollup (the permission program).
+///
+/// The rollup refuses a transaction that lists as writable an account it
+/// does not hold (one that is neither delegated nor ephemeral) if that
+/// account stays unchanged: `InvalidWritableAccount`, logged as "Immutable
+/// account ... has been modified", after the program itself succeeded
+/// (Chit's seal listed the permission writable in a circle that never
+/// creates it, 1321eee; Broker's close_book sent the sink and the agent
+/// writable, d5b960f). So a permission PDA is writable only in the call
+/// that creates or changes it, and every other account a rollup
+/// instruction does not write is passed read-only.
 pub mod acl {
     use super::*;
 
@@ -126,6 +136,37 @@ pub mod acl {
 }
 
 /// Hydra cranks: instructions the rollup runs on a schedule, unattended.
+///
+/// How Hydra's crank runner treated cranks on the local rollup
+/// (ephemeral-validator 2.0.3 and its `hydra-cranker`, 10 and 11 Dec 2026;
+/// Buffer, Chit, Depthmark and `scripts/spike-cranks.mjs`):
+///
+/// * A crank runs once the rollup's slot reaches its next run, which starts
+///   at its start slot and moves on by the interval after each run that
+///   succeeds. [`schedule`] and [`schedule_runs`] start one interval after
+///   the slot the crank is made in; a 20-slot crank made in slot 60 ran in
+///   81, 101, 121, 141 and 161.
+/// * A failed run is retried within the next slots (failing triggers are
+///   stopped in preflight and never land), and after 10 failures in a row,
+///   about 13 s, the runner parks the crank. No un-parking was seen.
+/// * So a scheduled instruction that can refuse because it is too early,
+///   too soon or the data too old gets parked, and with it every run left.
+///   Give the crank a quiet form of the instruction that ends `Ok` with no
+///   change when nothing is due, and keep the refusals in the form others
+///   send (Buffer's `Sample`, a600d97):
+///
+/// ```ignore
+/// let quiet = data.u8().is_ok_and(|flag| flag == QUIET);   // the crank's form
+/// let not_due = |error: Error| if quiet { Ok(()) } else { Err(error.into()) };
+/// if now < window_opens { return not_due(Error::OutsideWindow); }
+/// ```
+///
+/// * A cancelled crank's rent goes to its authority, and the rollup refuses
+///   a transaction crediting a wallet it does not hold
+///   (`InvalidAccountForFee`), so a wallet cannot cancel a crank in the
+///   rollup. A crank that should be cancellable has a delegated account of
+///   the program (its sponsor or fee payer PDA) as authority, and the
+///   program cancels it with [`cancel`].
 pub mod crank {
     use super::*;
     use pinocchio::{
@@ -148,7 +189,8 @@ pub mod crank {
     /// slots (50 ms each), forever, the first run one interval from now. The
     /// crank is the ephemeral account [`find_ephemeral_crank_pda`]`(sponsor,
     /// seed)`, paid for by `sponsor`, which signs. `authority` may cancel
-    /// it; all zeros means nobody can.
+    /// it with [`cancel`]; all zeros means nobody can. In the rollup only a
+    /// delegated account can (see the module docs): usually the sponsor.
     ///
     /// A scheduled instruction carries no signers. It proves who called it
     /// with [`require_hydra_crank`] and the instructions sysvar, and must
@@ -314,6 +356,31 @@ pub mod crank {
             },
             signers,
         )
+    }
+
+    /// Cancels `crank` before its runs are done, or a forever crank: Hydra
+    /// closes it and refunds its rent, `(len + 60) * 32` lamports, to
+    /// `authority`, the crank's authority, which signs (pass its seeds when
+    /// it is a PDA). In the rollup the authority must be an account the
+    /// rollup holds, such as the sponsor PDA: a wallet cannot receive the
+    /// refund there. Checks the vault and the Magic and Hydra programs;
+    /// Hydra checks the crank and its authority. (Depthmark's runs: exactly
+    /// 11,168 lamports back for a 289-byte crank, 10 Dec 2026.)
+    pub fn cancel(
+        authority: &AccountView,
+        crank: &AccountView,
+        vault: &AccountView,
+        magic_program: &AccountView,
+        hydra_program: &AccountView,
+        signers: &[Signer],
+    ) -> ProgramResult {
+        if *vault.address() != magicblock::EPHEMERAL_VAULT_ID
+            || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
+            || *hydra_program.address() != HYDRA_EPHEMERAL_PROGRAM_ID
+        {
+            return Err(Error::MagicBlockInvalidAccount.into());
+        }
+        ephemeral::cancel(authority, crank, authority, vault, magic_program, signers)
     }
 
     /// The address of the crank [`schedule`] creates for `sponsor` and `seed`.

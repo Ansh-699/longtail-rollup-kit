@@ -10,7 +10,7 @@
 //! * `PlaceBid` lets any wallet, a member of nothing, make the program read
 //!   and write the sealed book.
 //! * `Schedule` has a Hydra crank call `Tick` on a timer; `Tick` refuses any
-//!   other caller.
+//!   other caller. `Cancel` ends the crank and takes its rent back.
 //! * `Draw` asks the VRF program for randomness; `OnDraw` takes the callback
 //!   and refuses any other caller.
 //! * `OpenTokenAccount`, `DelegateTokenAccount`, `ReleaseTokenAccount` and
@@ -51,6 +51,7 @@ pub mod opcode {
     pub const DELEGATE_TOKEN_ACCOUNT: u8 = 8;
     pub const RELEASE_TOKEN_ACCOUNT: u8 = 9;
     pub const WITHDRAW_TOKENS: u8 = 10;
+    pub const CANCEL: u8 = 11;
 }
 
 #[repr(u32)]
@@ -137,6 +138,7 @@ pub fn process_instruction(
         DELEGATE_TOKEN_ACCOUNT => delegate_token_account(accounts, data),
         RELEASE_TOKEN_ACCOUNT => release_token_account(program_id, accounts),
         WITHDRAW_TOKENS => withdraw_tokens(program_id, accounts, data),
+        CANCEL => cancel(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
@@ -248,7 +250,8 @@ fn place_bid(program_id: &Address, accounts: &[AccountView], data: &mut Reader) 
 /// `start_slot u64`. Creates the crank, sponsored by the book, that calls
 /// `Tick` every `interval_slots` rollup slots: forever, or `runs` times when
 /// a count is given, the first run one interval from now or at
-/// `start_slot` (then `runs` 0 is forever).
+/// `start_slot` (then `runs` 0 is forever). The book is the crank's
+/// authority, so `Cancel` can end it.
 fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [book, crank_view, magic_vault, magic_program, hydra_program, instructions, ..] = accounts
     else {
@@ -284,6 +287,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
         data: &[opcode::TICK],
     };
     let signers = [Signer::from(&book_seeds)];
+    let authority = book.address().to_bytes();
     match (runs, start_slot) {
         (None, _) => crank::schedule(
             book,
@@ -292,7 +296,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_program,
             hydra_program,
             CRANK_SEED,
-            [0; 32],
+            authority,
             interval_slots,
             tick,
             &signers,
@@ -304,7 +308,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_program,
             hydra_program,
             CRANK_SEED,
-            [0; 32],
+            authority,
             interval_slots,
             runs,
             tick,
@@ -317,7 +321,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_program,
             hydra_program,
             CRANK_SEED,
-            [0; 32],
+            authority,
             start_slot,
             interval_slots,
             runs,
@@ -325,6 +329,34 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             &signers,
         ),
     }
+}
+
+/// 11 `Cancel` (rollup; anyone): `[book (w), crank (w), magic_vault (w),
+/// magic_program, hydra_program]`. Ends the book's crank, refunding its rent
+/// to the book, and lets `Schedule` make a new one. A crank Hydra has
+/// already closed (its runs done) is only forgotten.
+fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [book, crank_view, magic_vault, magic_program, hydra_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let state = load_book(book, program_id)?;
+    if state.crank == [0; 32] || crank_view.address().to_bytes() != state.crank {
+        return Err(KitError::InvalidAccount.into());
+    }
+    state.crank = [0; 32];
+    if !crank_view.owned_by(&crank::HYDRA_EPHEMERAL_PROGRAM_ID) {
+        return Ok(());
+    }
+    let b = [state.bump];
+    let book_seeds = seeds!(BOOK_SEED, &b);
+    crank::cancel(
+        book,
+        crank_view,
+        magic_vault,
+        magic_program,
+        hydra_program,
+        &[Signer::from(&book_seeds)],
+    )
 }
 
 /// 4 `Tick` (rollup; the crank only): `[book (w), instructions_sysvar]`.
