@@ -17,7 +17,7 @@ Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 
 
 | Claim | How it was checked |
 | --- | --- |
-| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 16 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
+| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 17 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
 | The counter builds for SBF and every instruction runs, refusals included, its `Init` only by the upgrade authority | `cargo test -p counter --features runtime-tests`: 27 local-mode tests on the built `.so` |
 | Delegate-on-create works against the real delegation program | 3 of the 16 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
@@ -65,7 +65,7 @@ cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entry
 cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
 # Tests
-cargo test -p rollup-kit                              # 8 unit + 16 encoding (9 unit with --features per)
+cargo test -p rollup-kit                              # 8 unit + 17 encoding (9 unit with --features per)
 cargo test -p rollup-kit-test                         # 11, the harness on itself
 cargo test -p counter --features runtime-tests        # 27 local + 16 rollup + 1 fixtures; needs counter.so
 cargo test -p sealed --features runtime-tests         # 17; needs sealed.so
@@ -198,6 +198,7 @@ Rules that are easy to get wrong:
 | `delegate(program_id, account, seeds, &account_signer, payer, system_program, &tail, &validator)` | `seeds` without the bump |
 | `Commit::parse(accounts, payer, &validator)` | `[magic_context (w), fee_vault (w), magic_program]`, `Commit::LEN` = 3. `payer` is the program's delegated fee payer |
 | `commit.commit(account, &payer_signer)`, `commit.commit_payer(&payer_signer)` | |
+| `commit.commit_two(first, second, &payer_signer)` | One intent that commits two accounts (`second` may be the fee payer itself): one commit instead of two |
 | `commit.commit_and_undelegate(first, Option<second>, &payer_signer)` | One or two accounts |
 | `commit.commit_with_action(account, &payer_signer, &destination, data, &[(&address, writable)])` | One action, at most 64 bytes of data (Equinox: 16) and 12 accounts, 120,000 compute units, paid from the escrow `["balance", payer, 255]` under the delegation program |
 | `create_ephemeral(sponsor, account, vault, magic_program, data_len, &signers)` | Sponsor and account both sign |
@@ -322,6 +323,7 @@ What a product must change is in the last column.
 | `per::crank::schedule_at` (new) | An explicit first run and number of runs (0 = forever); a first run already past is refused with `InvalidValue` | Use it instead of calling `crank::ephemeral::create` with `start_slot: 0` |
 | `scripts/local-rollup.sh` | One run at a time: a lock outside every repository, waiting up to `LOCAL_ROLLUP_WAIT` seconds (exit 75 when it gives up) | Nothing; a waiting caller prints whose run it waits for |
 | `scripts/local-rollup.sh` (disk, logs) | The free-space guard is 8.1 GB + 0.17 GB a minute of `LOCAL_ROLLUP_MINUTES` (default 2) + `LOCAL_ROLLUP_FLOOR_MB` (default 300); `LOCAL_ROLLUP_MIN_FREE_GB` still replaces the sum. A watchdog stops a run whose free space falls under the floor and the launcher exits 74. The caller's command runs in its own process group (stdin kept). The rollup, door, oracles and cranker log at `RUST_LOG` (default info; the oracle's wrapper made it "quiet"). The VRF text names the queues the local oracle serves. Cleanup ends with "nothing left running" or what is. `LOCAL_ROLLUP_L1_ARGS` adds words to the local Solana validator. A sparse preload was tried and dropped (see Spike 1) | Set `LOCAL_ROLLUP_MINUTES` to a run's length when it is over 2 minutes (Buffer's full fixing run: 35, about 14.4 GB free); treat exit 74 as "not enough disk", not a failed check. Chit: the local-vrf feature stays; its `RUST_LOG=info` export is no longer needed for the oracle's log |
+| `magicblock::Commit::commit_two` (new), `encode_commit_indices` | One commit intent for two accounts, byte-checked against the official crate and run on the local rollup (the counter's `Checkpoint`). The Magic program takes several accounts in one intent (`Standalone(Vec<u8>)`) and the official crate builds commits over a slice of accounts | Buffer (`CheckpointUser`): `commit.commit_two(user, ticket, ..)` instead of two `commit` calls, one commit fee instead of two |
 | `feed-kit::topup::TopUp` | A top-up in flight is not sent again: `check` waits until the rollup balance rises above its level when sent, Solana reports it failed, or `IN_FLIGHT` (90 s, a blockhash's life) passes | Nothing; Depthmark's `depthmarkd` (the one user) gets it as it is |
 | `rollup-kit-web` and the scripts | Built against `@solana/kit` 8.6.0; the peer range is `^5.5.1 \|\| ^8.6.0` and every test and the type check run on both. `decodeRelayRequest` refuses a version 1 message (kit 8 decodes them; they carry no instruction list) | Nothing is required: a product on 5.5.1 keeps working. Moving a product to 8.6.0 (part 2, step 5) needs only its own code checked; the kit's scripts already run on 8.6.0 (every spike passed on it, 11 Dec 2026) |
 | `per::spl` | No longer the official module as it is: the official builders the deployed program accepts, plus the kit's `DelegateEphemeralAta` (payer writable) and `WithdrawSplTokens` (owner first; fields `owner, eata, vault, mint, vault_ata, destination, token_program, amount`), and `EphemeralAta` / `GlobalVault` with the deployed sizes (80 and 65; `LEN`, `find_pda`, `try_from_bytes`) | Broker: delete `sealed::deployed` and use `spl::DelegateEphemeralAta` and `spl::WithdrawSplTokens`; `spl::EphemeralAta::LEN` is now 80, so the 72-byte lower bound becomes the exact size, and `EphemeralAta::try_from_bytes(..).amount` replaces reading bytes 64..72 |
@@ -369,7 +371,7 @@ scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
   node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --authority "$AUTHORITY" --send
 ```
 
-`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: a second caller waits on a lock outside every repository. On 11 Dec 2026 all 18 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
+`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: a second caller waits on a lock outside every repository. On 11 Dec 2026 all 19 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
 
 | Fact | Measured locally |
 | --- | --- |
@@ -378,6 +380,7 @@ scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
 | Rollup writes stay in the rollup | the mainnet copy is unchanged until a commit |
 | **A fee payer holding only its rent cannot commit** | `Settle` is refused with `InsufficientFundsForRent` and changes nothing. A program's delegated payer must be topped up before its first commit: `topUp` in the script, `feed_kit::topup` in a service |
 | Top-up of a delegated account from mainnet | in the rollup about 0.4 s after the mainnet transaction |
+| One commit intent for two accounts | `Checkpoint` committed the counter and the sponsor (the fee payer itself) in one intent (`commit_two`, indices 3 and 0); both reached mainnet about 0.4 s later |
 | Commit with a post-commit action | commit on mainnet about 0.4 s after the rollup transaction, the action in the same moment, run exactly once; 6,000 lamports from the sponsor |
 | Commit and undelegate | the program owns the account on mainnet again after about 0.6 s; `Close` then succeeds |
 

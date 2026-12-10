@@ -504,7 +504,8 @@ fn record(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 
 /// 7 `Checkpoint` (rollup; the admin, since every commit costs the sponsor
 /// a fee): `[admin (s), config, counter (w), sponsor (w)]`, then in rollup
-/// mode the commit tail. Commits the counter, then the sponsor itself.
+/// mode the commit tail. Commits the counter and the sponsor itself, in one
+/// intent.
 fn checkpoint(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [admin, config, counter, sponsor, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -517,13 +518,11 @@ fn checkpoint(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     load_mut::<Counter, 2>(counter, &[COUNTER_SEED, &owner], program_id)?;
     let sponsor_state = load_sponsor(sponsor, program_id)?;
     if config_state.rollup() {
-        sponsor_state.commits += 2;
+        sponsor_state.commits += 1;
         let commit = Commit::parse(rest, sponsor, &config_state.validator)?;
         let sb = [sponsor_state.bump];
         let sponsor_seeds = seeds!(SPONSOR_SEED, &sb);
-        let signer = Signer::from(&sponsor_seeds);
-        commit.commit(counter, &signer)?;
-        commit.commit_payer(&signer)?;
+        commit.commit_two(counter, sponsor, &Signer::from(&sponsor_seeds))?;
     }
     Ok(())
 }

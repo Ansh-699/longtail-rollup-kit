@@ -313,6 +313,37 @@ impl<'a> Commit<'a> {
         )
     }
 
+    /// Schedules one commit-only intent for two accounts: `first` and
+    /// `second`, or `first` and the fee payer itself when `second` is the
+    /// payer. One intent instead of two `commit` calls (or a `commit` and a
+    /// `commit_payer`), so one commit fee once the free ones are used.
+    pub fn commit_two(
+        &self,
+        first: &AccountView,
+        second: &AccountView,
+        payer_signer: &Signer,
+    ) -> ProgramResult {
+        let second_is_payer = second.address() == self.payer.address();
+        let (data, len) = encode_commit_indices(if second_is_payer { &[3, 0] } else { &[3, 4] })?;
+        let metas = [
+            InstructionAccount::writable_signer(self.payer.address()),
+            InstructionAccount::writable(self.magic_context.address()),
+            InstructionAccount::writable(self.fee_vault.address()),
+            InstructionAccount::writable(first.address()),
+            InstructionAccount::writable(second.address()),
+        ];
+        let n = if second_is_payer { 4 } else { 5 };
+        invoke_signed_with_bounds::<5, _>(
+            &InstructionView {
+                program_id: &MAGIC_PROGRAM_ID,
+                accounts: &metas[..n],
+                data: &data[..len],
+            },
+            &[self.payer, self.magic_context, self.fee_vault, first, second][..n],
+            core::slice::from_ref(payer_signer),
+        )
+    }
+
     /// Schedules a commit-only intent for the fee payer itself (index 0).
     pub fn commit_payer(&self, payer_signer: &Signer) -> ProgramResult {
         let data = encode_commit(0);
@@ -454,6 +485,33 @@ pub fn encode_commit(index: u8) -> [u8; COMMIT_DATA_LEN] {
     // commit_and_undelegate, commit_finalize, commit_finalize_and_undelegate:
     // None; standalone_actions: empty Vec.
     out
+}
+
+pub const COMMIT_INDICES_DATA_MAX: usize = COMMIT_DATA_LEN + 1;
+
+/// `ScheduleIntentBundle(MagicIntentBundleArgs { commit:
+/// Some(Standalone(indices)), .. })`: one intent that commits each of one
+/// or two accounts, by their index in the call's accounts.
+pub fn encode_commit_indices(
+    indices: &[u8],
+) -> Result<([u8; COMMIT_INDICES_DATA_MAX], usize), ProgramError> {
+    if !(1..=2).contains(&indices.len()) {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    let mut out = [0u8; COMMIT_INDICES_DATA_MAX];
+    let mut w = Writer {
+        out: &mut out,
+        at: 0,
+    };
+    w.put(&SCHEDULE_INTENT_BUNDLE.to_le_bytes());
+    w.put(&[1]); // commit: Some
+    w.put(&0u32.to_le_bytes()); // CommitTypeArgs::Standalone
+    w.put(&(indices.len() as u64).to_le_bytes());
+    w.put(indices);
+    w.put(&[0, 0, 0]); // commit_and_undelegate, commit_finalize, commit_finalize_and_undelegate: None
+    w.put(&0u64.to_le_bytes()); // standalone_actions: empty
+    let len = w.at;
+    Ok((out, len))
 }
 
 pub const UNDELEGATE_DATA_MAX: usize = 4 + 1 + 1 + 4 + 8 + 2 + 4 + 1 + 1 + 8;

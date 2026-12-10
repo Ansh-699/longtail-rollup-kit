@@ -19,7 +19,8 @@
 mod common;
 use common::*;
 use rollup_kit::magicblock::{
-    encode_commit, fee_vault_address, ACTION_COMPUTE_UNITS, ACTION_ESCROW_INDEX,
+    encode_commit, encode_commit_indices, fee_vault_address, ACTION_COMPUTE_UNITS,
+    ACTION_ESCROW_INDEX,
 };
 use rollup_kit::pinocchio::error::ProgramError;
 use rollup_kit_test::magic::args::{
@@ -393,19 +394,18 @@ fn settle_and_release(dlp: Dlp) -> Option<(World, Keypair)> {
     let state = world.env.get::<Tally>(&tally(&a));
     assert_eq!((state.recorded, state.records), (5, 1));
 
-    // Checkpoint: the counter, then the sponsor itself.
+    // Checkpoint: the counter and the sponsor itself, in one intent.
     world.env.enter_rollup(&[counter(&a)]);
     let admin = world.env.payer.insecure_clone();
     let meta = world.checkpoint_as(&admin, &a).unwrap();
     let calls = magic_calls(&meta);
-    assert_eq!(calls.len(), 2);
-    calls.iter().for_each(assert_commit_accounts);
-    assert_eq!(calls[0].data, encode_commit(3));
-    assert_eq!(calls[0].committed(), [counter(&a)]);
-    assert_eq!(calls[1].data, encode_commit(0));
+    assert_eq!(calls.len(), 1);
+    assert_commit_accounts(&calls[0]);
+    let (data, len) = encode_commit_indices(&[3, 0]).unwrap();
+    assert_eq!(calls[0].data, &data[..len]);
     assert_eq!(
-        (calls[1].accounts.len(), calls[1].committed()),
-        (3, vec![sponsor()])
+        (calls[0].accounts.len(), calls[0].committed()),
+        (4, vec![counter(&a), sponsor()])
     );
 
     // Release: commit and undelegate the counter.
@@ -427,8 +427,8 @@ fn settle_and_release(dlp: Dlp) -> Option<(World, Keypair)> {
     assert!(calls[0].committed().is_empty() && calls[0].actions().is_empty());
     assert_eq!(
         world.env.get::<Sponsor>(&sponsor()).commits,
-        4,
-        "one for Settle, two for Checkpoint, one for Release"
+        3,
+        "one each for Settle, Checkpoint (two accounts, one intent) and Release"
     );
 
     world.env.leave_rollup(&[counter(&a)]);

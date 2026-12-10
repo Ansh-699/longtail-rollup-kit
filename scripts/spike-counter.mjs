@@ -45,7 +45,7 @@ import {
 import { accountBytes, banner, loadSigner, options, rpcFor, send } from "./lib.mjs";
 
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
-const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
+const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, CHECKPOINT: 7, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
 
 const o = options({ program: process.env.COUNTER_PROGRAM_ID, out: "", float: "10000000", authority: undefined });
 const local = /127\.0\.0\.1|localhost/.test(o.l1) && /127\.0\.0\.1|localhost/.test(o.er);
@@ -122,6 +122,7 @@ const ix = {
     instruction(program, new Data(OP.POST_REFERENCE).i64(value).u64(0).i64(publishTime), [rs(me.address), r(config), w(board)]),
   bump: (amount) => instruction(program, new Data(OP.BUMP).u64(amount), [rs(me.address), w(counter), r(board)]),
   settle: () => instruction(program, new Data(OP.SETTLE), [rs(me.address), r(config), w(counter), w(sponsor), r(tally), ...commit]),
+  checkpoint: () => instruction(program, new Data(OP.CHECKPOINT), [rs(me.address), r(config), w(counter), w(sponsor), ...commit]),
   record: () => instruction(program, new Data(OP.RECORD), [r(counter), w(tally)]),
   release: () => instruction(program, new Data(OP.RELEASE), [rs(me.address), r(config), w(counter), w(sponsor), ...commit]),
   close: () => instruction(program, new Data(OP.CLOSE), [ws(me.address), w(counter), w(tally)]),
@@ -140,6 +141,11 @@ const readTally = async () => {
   return a && a.data.length >= 64 ? { owner: a.owner, recorded: u64(a.data, 48), records: u64(a.data, 56) } : null;
 };
 const lamportsOf = async (rpc, account) => (await accountBytes(rpc, account))?.lamports ?? null;
+// Sponsor: commits @16.
+const sponsorCommits = async (rpc) => {
+  const a = await accountBytes(rpc, sponsor);
+  return a && a.data.length >= 24 ? u64(a.data, 16) : null;
+};
 
 if (!o.send) {
   await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
@@ -215,7 +221,13 @@ await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, float)], m
 const funded = await until("the top-up in the rollup", async () => (await lamportsOf(er, sponsor)) >= sponsorUnfunded + float);
 check("top-up from L1 reaches the delegated sponsor in the rollup", !funded.timedOut, `${float} lamports in ${funded.ms} ms`);
 
-// 6. Commit with a post-commit action.
+// 6. One intent, two accounts: Checkpoint commits the counter and the
+// sponsor itself (the fee payer) together.
+await step("Checkpoint (one intent: the counter and the sponsor)", er, [ix.checkpoint()], me);
+const checkpointed = await until("both on L1", async () => (await readCounter(l1))?.count === 3n && (await sponsorCommits(l1)) === 1n);
+check("one commit intent carried both accounts to L1 (counter count 3, sponsor commits 1)", !checkpointed.timedOut, `${checkpointed.ms} ms`);
+
+// 7. Commit with a post-commit action.
 const sponsorBeforeCommit = await lamportsOf(er, sponsor);
 await step("Settle (commit + Record action)", er, [ix.settle()], me);
 const committed = await until("the commit on L1", async () => (await readCounter(l1))?.settled === 3n);
@@ -230,7 +242,7 @@ if (recorded.timedOut) {
 check("the action ran exactly once", (await readTally())?.records === 1n, `records = ${(await readTally())?.records}`);
 console.log(`      commit cost the sponsor ${sponsorBeforeCommit - (await lamportsOf(er, sponsor))} lamports in the rollup`);
 
-// 7. Commit and undelegate, then close on L1.
+// 8. Commit and undelegate, then close on L1.
 const sponsorBeforeRelease = await lamportsOf(er, sponsor);
 await step("Release (commit + undelegate)", er, [ix.release()], me);
 const released = await until("the counter back on L1", async () => (await readCounter(l1))?.owner === program);
@@ -239,7 +251,7 @@ console.log(`      commit and undelegate cost the sponsor ${sponsorBeforeRelease
 await step("Close", l1, [ix.close()], me);
 check("counter and tally are closed on L1", (await accountBytes(l1, counter)) === null && (await accountBytes(l1, tally)) === null);
 
-// 8. Closing the ephemeral account refunds the sponsor.
+// 9. Closing the ephemeral account refunds the sponsor.
 const sponsorBeforeClose = await lamportsOf(er, sponsor);
 await step("CloseBoard", er, [ix.closeBoard()], me);
 check("board is gone from the rollup", (await accountBytes(er, board)) === null);

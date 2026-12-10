@@ -150,6 +150,24 @@ fn commit_data_matches_bincode_intent_bundle() {
     }
 }
 
+#[test]
+fn one_intent_for_two_accounts_matches_bincode() {
+    for indices in [vec![3u8], vec![3, 4], vec![3, 0]] {
+        let expected = bincode::serialize(&MagicBlockInstruction::ScheduleIntentBundle(
+            MagicIntentBundleArgs {
+                commit: Some(CommitTypeArgs::Standalone(indices.clone())),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let (data, len) = encode_commit_indices(&indices).unwrap();
+        assert_eq!(&data[..len], expected.as_slice());
+    }
+    assert_eq!(encode_commit_indices(&[3]).unwrap().0[..COMMIT_DATA_LEN], encode_commit(3));
+    assert!(encode_commit_indices(&[]).is_err());
+    assert!(encode_commit_indices(&[3, 4, 5]).is_err());
+}
+
 fn action_bundle(destination: &Address, data: &[u8], accounts: &[(&Address, bool)]) -> Vec<u8> {
     bincode::serialize(&MagicBlockInstruction::ScheduleIntentBundle(
         MagicIntentBundleArgs {
