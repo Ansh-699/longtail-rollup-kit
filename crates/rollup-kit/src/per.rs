@@ -143,7 +143,8 @@ pub mod acl {
 ///
 /// * A crank runs once the rollup's slot reaches its next run, which starts
 ///   at its start slot and moves on by the interval after each run that
-///   succeeds. [`schedule`] and [`schedule_runs`] start one interval after
+///   succeeds. [`schedule`](crank::schedule) and
+///   [`schedule_runs`](crank::schedule_runs) start one interval after
 ///   the slot the crank is made in; a 20-slot crank made in slot 60 ran in
 ///   81, 101, 121, 141 and 161.
 /// * A failed run is retried within the next slots (failing triggers are
@@ -166,7 +167,7 @@ pub mod acl {
 ///   (`InvalidAccountForFee`), so a wallet cannot cancel a crank in the
 ///   rollup. A crank that should be cancellable has a delegated account of
 ///   the program (its sponsor or fee payer PDA) as authority, and the
-///   program cancels it with [`cancel`].
+///   program cancels it with [`cancel`](crank::cancel).
 pub mod crank {
     use super::*;
     use pinocchio::{
@@ -394,7 +395,7 @@ pub mod crank {
 ///
 /// An owner has, per mint, an eata: the token program's PDA of `[owner,
 /// mint]`, holding a balance backed by the program's vault for the mint on
-/// mainnet ([`GlobalVault`]), whose token account is the vault PDA's
+/// mainnet ([`GlobalVault`](spl::GlobalVault)), whose token account is the vault PDA's
 /// associated one. What the program in `@magicblock-labs/ephemeral-validator`
 /// 2.0.3 did on a local private rollup (Broker's runs and
 /// `scripts/spike-espl.mjs`, 10 and 11 Dec 2026):
@@ -404,7 +405,7 @@ pub mod crank {
 ///   and tokens move there with ordinary SPL Token transfers. Only if that
 ///   associated account exists on mainnet when the rollup first loads it:
 ///   open it before delegating.
-/// * Only the eata's owner may sign [`UndelegateEphemeralAta`] (its `payer`
+/// * Only the eata's owner may sign [`UndelegateEphemeralAta`](spl::UndelegateEphemeralAta) (its `payer`
 ///   is the owner): the program derives the eata from the signer and
 ///   refused anyone else (`require_eq_keys!(&derived_pda, ...)`,
 ///   `InvalidSeeds`). Undelegating writes the rollup balance back into the
@@ -418,9 +419,9 @@ pub mod crank {
 ///
 /// Every official builder is re-exported as it is except two that the
 /// deployed program refuses, which the kit builds itself:
-/// [`DelegateEphemeralAta`] (the payer must be writable) and
-/// [`WithdrawSplTokens`] (the owner first, signing). The official
-/// [`EphemeralAta`] and [`GlobalVault`] sizes (72 and 32 bytes) are not the
+/// [`DelegateEphemeralAta`](spl::DelegateEphemeralAta) (the payer must be writable) and
+/// [`WithdrawSplTokens`](spl::WithdrawSplTokens) (the owner first, signing). The official
+/// [`EphemeralAta`](spl::EphemeralAta) and [`GlobalVault`](spl::GlobalVault) sizes (72 and 32 bytes) are not the
 /// deployed accounts' (80 and 65).
 pub mod spl {
     use pinocchio::{
