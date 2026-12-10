@@ -137,6 +137,8 @@ Keep opcodes below 196, the first byte of that discriminator.
 
 **Local mode.** One field picks the mode, as Equinox's `Exchange.validator` does: all zeros means no MagicBlock call is made, so LiteSVM runs every instruction. Every check runs in both modes; only the CPIs sit behind `if config.rollup()`.
 
+**Init only by the upgrade authority.** A one-time init that accepts any signer lets anyone init a fresh deploy first and own its configuration. The counter's `Init` takes the program's ProgramData account and calls `account::require_upgrade_authority(program_id, program_data, admin)` first; clients derive the account with `programDataPda(program)`. In LiteSVM, `Env::set_upgrade_authority(Some(key))` records the authority (LiteSVM loads programs with none); on the local rollup, load the program as `<id>=<so>@<authority>`.
+
 **Delegate on create.** The creating instruction takes a delegation tail and calls `magicblock::delegate` with the account's seeds. Mainnet-only accounts (config, receipts, outcomes, sessions) are never delegated.
 
 **Commit with an action.** `Settle` in the counter: change state, then `Commit::parse(rest, payer, &validator)?.commit_with_action(account, &payer_signer, program_id, &[opcode::RECORD], &[(address, writable), ...])`. The action is not atomic with the commit, so its target is permissionless, idempotent and reads only committed state (`load(..., true)` accepts the delegation program as owner): anyone can send it again.
@@ -177,6 +179,8 @@ Rules that are easy to get wrong:
 | `create_pda(payer, account, space, owner, &[signer])` | Takes over a pre-funded address |
 | `init_header::<T>(data, bump) -> Result<&mut T>` | Refuses data that already has a discriminator |
 | `close_account(account, destination)`, `now() -> Result<i64>` | |
+| `require_upgrade_authority(program_id, program_data, authority)` | For a one-time init: `authority` signs and is the upgrade authority recorded in `program_data`, the program's ProgramData account. Wrong ProgramData is `InvalidAccount`, not signing `MissingRequiredSignature`, another key or upgrades disabled `Unauthorized` |
+| `program_data_address(program_id)`, `UPGRADEABLE_LOADER_ID`, `PROGRAM_DATA_METADATA_LEN` | The PDA of `[program_id]` under `BPFLoaderUpgradeab1e11111111111111111111111`; 45 bytes of state before the program |
 
 **`reader`**: `Reader(&[u8])` with `u8`, `u16`, `u32`, `u64`, `i64`, `key`, `array::<N>`, `slice(len)`, `end()`. Every read fails with `InvalidInstruction` when the data runs out.
 
@@ -238,6 +242,7 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 | Item | |
 | --- | --- |
 | `env.svm`, `env.program_id`, `env.payer`, `env.now`, `env.sent` | `payer` holds 1,000 SOL; `sent` is every instruction sent to the program |
+| `program_data()`, `set_upgrade_authority(Option<Address>)` | The program's ProgramData account; set or remove its upgrade authority (removing leaves the old address after the cleared tag, as the loader does) |
 | `send(ix, &[&signer, ..])`, `send_all(&[ix], signers)`, `send_payer(ix)` | `Result<TransactionMetadata, String>`; the first signer pays |
 | `ix(data, accounts)`, `pda(&seeds)`, `funded(keypair)`, `set_time(now)` | |
 | `install(address, data, owner)`, `data`, `set_data`, `set_owner`, `owner`, `lamports`, `exists`, `get::<T: Layout>` | |
@@ -270,7 +275,7 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 | --- | --- |
 | `execute` | `buildTransaction(rpc, feePayer, instructions)`, `execute(rpc, wallet, instructions, { chain, explain, pollMs, resendEvery, timeoutMs })`, `SigningWallet`, `TxFailure` |
 | `accounts` | `fetchAccounts(rpc, keys)` (chunks of 100), `tryDecode`, `View`, `view(bytes, size, disc)`, `decodeSession`, `decodeSlot(bytes, offset)` |
-| `instructions` | `Data` (the mirror of `Reader`), `instruction`, `r`, `w`, `rs`, `ws`, `pda`, `addressBytes`, `delegationTail(account, program)`, `commitTail(validator?)`, `delegationPdas`, `feeVaultPda`, `actionEscrowPda`, `ataPda`, the program ids |
+| `instructions` | `Data` (the mirror of `Reader`), `instruction`, `r`, `w`, `rs`, `ws`, `pda`, `addressBytes`, `delegationTail(account, program)`, `commitTail(validator?)`, `delegationPdas`, `feeVaultPda`, `actionEscrowPda`, `ataPda`, `programDataPda`, the program ids |
 | `session` | `createSession(program, owner, seconds)`, `sessionSigner`, `sessionPda`, `openSessionInstruction`, `closeSessionInstruction`, `sessionActive`, `actor` |
 | `signers` | `privySigner(signTransaction, wallet)`, `walletStandardSigner(wallet, account)`, `mobileWalletSigner({ transact, address, identity })`, `keyPairSigner`, `noSigner` |
 | `errors` | `KIT_ERRORS`, `programError(failure, table)` |
@@ -305,6 +310,7 @@ What a product must change is in the last column.
 | `per::crank::schedule`, `schedule_runs` | The first run is one interval after the slot the crank is made in. They sent start slot 0, so a crank made at rollup slot S ran about S / interval times back to back first | Nothing to call differently. Delete a copy that only added a start slot (Depthmark's `kit_gaps::schedule_crank_at`), or call `schedule_at` |
 | `per::crank::schedule_at` (new) | An explicit first run and number of runs (0 = forever); a first run already past is refused with `InvalidValue` | Use it instead of calling `crank::ephemeral::create` with `start_slot: 0` |
 | `scripts/local-rollup.sh` | One run at a time: a lock outside every repository, waiting up to `LOCAL_ROLLUP_WAIT` seconds (exit 75 when it gives up) | Nothing; a waiting caller prints whose run it waits for |
+| `account::require_upgrade_authority` (new), `program_data_address`, `UPGRADEABLE_LOADER_ID`; `rollup-kit-test` `Env::program_data`, `Env::set_upgrade_authority`; `rollup-kit-web` `programDataPda`, `UPGRADEABLE_LOADER_ID` | A one-time init can require the program's upgrade authority. The counter's `Init` does (it now takes `program_data` after `system_program`) | Add `program_data` to the init instruction and call the helper first; in LiteSVM set the authority before init; on the local rollup load the program as `"<id>=<so>@<authority keypair>"` and sign init with that keypair (a program loaded as `<id>=<so>` has upgrades disabled, so its init is refused) |
 
 ## How Solana is used
 
@@ -337,9 +343,10 @@ toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 
 ```sh
 ID=$(solana-keygen pubkey <a throwaway keypair>)
+AUTHORITY=<another throwaway keypair file>   # the upgrade authority, which Init requires
 COUNTER_PROGRAM_ID=$ID cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
-scripts/local-rollup.sh "$ID=<dir>/counter.so" -- \
-  node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --send
+scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
+  node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --authority "$AUTHORITY" --send
 ```
 
 `local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both. The rollup preallocates 8.1 GB (two 4 GiB ledger files, whatever the superblock length), so it wants 8.6 GB free on a real disk (`LOCAL_ROLLUP_MIN_FREE_GB`). On 9 Dec 2026 all 17 checks passed. What the run showed:

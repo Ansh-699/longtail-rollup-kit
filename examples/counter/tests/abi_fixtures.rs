@@ -260,6 +260,7 @@ fn build() -> String {
             .0,
         ),
         ("ata", world.env.ata(&a, &mint)),
+        ("programData", world.env.program_data()),
         ("delegationProgram", DELEGATION_PROGRAM),
         ("magicProgram", MAGIC_PROGRAM),
         ("magicContext", MAGIC_CONTEXT),

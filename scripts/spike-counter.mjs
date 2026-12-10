@@ -3,15 +3,18 @@
 // commit with its post-commit action, and commit-and-undelegate behave on a
 // live rollup the way the kit assumes.
 //
-// Local (fresh keys, local airdrop; nothing leaves this machine):
+// Local (fresh keys, local airdrop; nothing leaves this machine). Init
+// requires the program's upgrade authority, so the program is loaded as an
+// upgradeable program whose authority is a throwaway keypair the script
+// signs with:
 //
-//   COUNTER_PROGRAM_ID=<id> pnpm run build:counter        # id of a throwaway keypair
-//   mb-test-validator --reset --ledger <dir> --bpf-program <id> target/deploy/counter.so
-//   ephemeral-validator --remotes http://127.0.0.1:8899 --remotes ws://127.0.0.1:8900 -l 127.0.0.1:7799
-//   node scripts/spike-counter.mjs --program <id> --l1 localnet --er er-local --send
+//   COUNTER_PROGRAM_ID=<id> cargo build-sbf ... --sbf-out-dir target/e2e   # id of a throwaway keypair
+//   scripts/local-rollup.sh "<id>=target/e2e/counter.so@<authority.json>" -- \
+//     node scripts/spike-counter.mjs --program <id> --l1 localnet --er er-local --authority <authority.json> --send
 //
-// Devnet (spends SOL from --keypair, which must be the wallet that will be
-// admin; the program must already be deployed and not yet initialised):
+// Devnet (spends SOL from --keypair, which must be the program's upgrade
+// authority, who becomes admin; the program must already be deployed and
+// not yet initialised):
 //
 //   node scripts/spike-counter.mjs --program <id> --validator <rollup validator> --keypair <file> --send
 //
@@ -29,6 +32,7 @@ import {
   MAGIC_VAULT_ID,
   pda,
   addressBytes,
+  programDataPda,
   r,
   rs,
   SYSTEM_PROGRAM_ID,
@@ -43,7 +47,7 @@ import { accountBytes, banner, loadSigner, options, rpcFor, send } from "./lib.m
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
 
-const o = options({ program: process.env.COUNTER_PROGRAM_ID, out: "", float: "10000000" });
+const o = options({ program: process.env.COUNTER_PROGRAM_ID, out: "", float: "10000000", authority: undefined });
 const local = /127\.0\.0\.1|localhost/.test(o.l1) && /127\.0\.0\.1|localhost/.test(o.er);
 if (local) o.validator ??= LOCAL_VALIDATOR;
 banner(o, "rollup-kit spike 1: counter");
@@ -85,7 +89,8 @@ if (!o.send) {
   me = await generateKeyPairSigner();
   console.log("(dry run: instructions are built for a placeholder wallet)");
 } else if (local) {
-  me = await generateKeyPairSigner();
+  if (!o.authority) throw new Error("--authority <keypair file>: the upgrade authority the program was loaded with (<id>=<so>@<file>)");
+  me = await loadSigner(o.authority);
   const signature = await l1.requestAirdrop(me.address, lamports(10_000_000_000n)).send();
   await until("the airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
 } else {
@@ -93,6 +98,7 @@ if (!o.send) {
 }
 
 const config = await pda(program, ["config"]);
+const programData = await programDataPda(program);
 const sponsor = await pda(program, ["sponsor"]);
 const board = await pda(program, ["board"]);
 const counter = await pda(program, ["counter", addressBytes(me.address)]);
@@ -100,9 +106,9 @@ const tally = await pda(program, ["tally", addressBytes(me.address)]);
 const commit = await commitTail(validator);
 
 const ix = {
-  init: async () =>
+  init: async (admin = me.address) =>
     instruction(program, new Data(OP.INIT).key(validator).key(me.address), [
-      ws(me.address), w(config), w(sponsor), r(SYSTEM_PROGRAM_ID), ...(await delegationTail(sponsor, program)),
+      ws(admin), w(config), w(sponsor), r(SYSTEM_PROGRAM_ID), r(programData), ...(await delegationTail(sponsor, program)),
     ]),
   open: async () =>
     instruction(program, new Data(OP.OPEN), [
@@ -149,6 +155,18 @@ if (!o.send) {
 }
 
 if (await accountBytes(l1, config)) throw new Error(`the program at ${program} is already initialised; this spike wants a fresh deployment`);
+
+// 0. Only the upgrade authority inits a fresh deploy.
+if (local) {
+  const squatter = await generateKeyPairSigner();
+  const airdrop = await l1.requestAirdrop(squatter.address, lamports(1_000_000_000n)).send();
+  await until("the squatter's airdrop", async () => (await l1.getSignatureStatuses([airdrop]).send()).value[0]?.confirmationStatus === "confirmed");
+  const squatted = await step("Init by a wallet that is not the upgrade authority", l1, [await ix.init(squatter.address)], squatter).then(
+    () => null,
+    (error) => String(error.message).split("\n")[0],
+  );
+  check("Init by anyone but the upgrade authority is refused (Unauthorized, 0x6b04)", /"Custom":"?27396/.test(squatted ?? ""), squatted ?? "it was accepted");
+}
 
 // 1. Delegation on create.
 await step("Init (delegates the sponsor)", l1, [await ix.init()], me);

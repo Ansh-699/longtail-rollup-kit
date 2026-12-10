@@ -27,7 +27,8 @@ use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramR
 use pinocchio_system::instructions::Transfer;
 use rollup_kit::{
     account::{
-        bytes, bytes_mut, cast, close_account, create_pda, init_header, load, load_mut, now, Layout,
+        bytes, bytes_mut, cast, close_account, create_pda, init_header, load, load_mut, now,
+        require_upgrade_authority, Layout,
     },
     magicblock::{self, Commit, DelegationTail},
     reference::{Caps, Slot},
@@ -230,19 +231,21 @@ fn load_sponsor<'a>(
     load_mut::<Sponsor, 1>(view, &[SPONSOR_SEED], program_id)
 }
 
-/// 0 `Init` (mainnet; first come, so deploy and initialise in one script):
-/// `[admin (s,w), config (w), sponsor (w), system_program]`, then in rollup
-/// mode one delegation tail for the sponsor. Data `validator [32]` (zero =
-/// local mode), `reporter [32]`.
+/// 0 `Init` (mainnet; once, by the program's upgrade authority): `[admin
+/// (s,w), config (w), sponsor (w), system_program, program_data]`, then in
+/// rollup mode one delegation tail for the sponsor. Data `validator [32]`
+/// (zero = local mode), `reporter [32]`.
+///
+/// The admin must be the upgrade authority recorded in `program_data`, the
+/// program's ProgramData account: otherwise anyone could init a fresh
+/// deploy first and own its configuration.
 fn init(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [admin, config, sponsor, system, tail @ ..] = accounts else {
+    let [admin, config, sponsor, system, program_data, tail @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let validator = data.key()?;
     let reporter = data.key()?;
-    if !admin.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
+    require_upgrade_authority(program_id, program_data, admin)?;
     let (config_address, config_bump) = Address::find_program_address(&[CONFIG_SEED], program_id);
     let (sponsor_address, sponsor_bump) =
         Address::find_program_address(&[SPONSOR_SEED], program_id);

@@ -172,6 +172,58 @@ pub fn now() -> Result<i64, ProgramError> {
     Ok(Clock::get()?.unix_timestamp)
 }
 
+/// `BPFLoaderUpgradeab1e11111111111111111111111`, the loader that deploys
+/// and upgrades programs.
+pub const UPGRADEABLE_LOADER_ID: Address = Address::new_from_array([
+    2, 168, 246, 145, 78, 136, 161, 176, 226, 16, 21, 62, 247, 99, 174, 43, 0, 194, 185, 61, 22,
+    193, 36, 210, 192, 83, 122, 16, 4, 128, 0, 0,
+]);
+
+/// Bytes of a ProgramData account before the program: the state tag (3,
+/// a `u32`), the slot of the last deploy (`u64`) and the upgrade authority
+/// (an `Option<Address>`: a tag byte, then the address).
+pub const PROGRAM_DATA_METADATA_LEN: usize = 45;
+
+/// The ProgramData account of `program_id`: the PDA of `[program_id]` under
+/// the upgradeable loader.
+pub fn program_data_address(program_id: &Address) -> Address {
+    Address::find_program_address(&[program_id.as_ref()], &UPGRADEABLE_LOADER_ID).0
+}
+
+/// Refuses unless `authority` signs and is the upgrade authority of this
+/// program, as recorded in its ProgramData account `program_data`.
+///
+/// For a one-time initialisation that would otherwise accept any signer:
+/// between a deploy and its init anyone could init first and own the
+/// configuration. Only whoever deployed the program can pass this. A
+/// program whose upgrades are disabled (no authority) cannot.
+///
+/// Refusals: `program_data` not the program's ProgramData account (wrong
+/// address, not owned by the loader, not in the ProgramData state) is
+/// `InvalidAccount`; `authority` not signing is `MissingRequiredSignature`;
+/// another signer, or no upgrade authority at all, is `Unauthorized`.
+pub fn require_upgrade_authority(
+    program_id: &Address,
+    program_data: &AccountView,
+    authority: &AccountView,
+) -> ProgramResult {
+    let data = bytes(program_data);
+    if *program_data.address() != program_data_address(program_id)
+        || !program_data.owned_by(&UPGRADEABLE_LOADER_ID)
+        || data.len() < PROGRAM_DATA_METADATA_LEN
+        || data[0..4] != [3, 0, 0, 0]
+    {
+        return Err(Error::InvalidAccount.into());
+    }
+    if !authority.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if data[12] != 1 || data[13..45] != *authority.address().as_ref() {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok(())
+}
+
 /// Writes the common header of a freshly created account. Refuses data that
 /// already carries a discriminator.
 pub fn init_header<T: Layout>(data: &mut [u8], bump: u8) -> Result<&mut T, ProgramError> {

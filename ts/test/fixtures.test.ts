@@ -64,6 +64,7 @@ describe("rollup-kit-web against the Rust fixtures", () => {
       feeVault: await kit.feeVaultPda(validator),
       actionEscrow: await kit.actionEscrowPda(pdas.sponsor),
       ata: await kit.ataPda(owner, address(fixture.inputs.mint)),
+      programData: await kit.programDataPda(program),
     };
     for (const [name, value] of Object.entries(ours)) expect(value, name).toBe(pdas[name]);
   });

@@ -509,6 +509,27 @@ impl Env {
         self.install(address, vec![0; len], MAGIC_PROGRAM);
     }
 
+    /// The ProgramData account of the program under test. LiteSVM loads
+    /// programs through the upgradeable loader, with no upgrade authority.
+    pub fn program_data(&self) -> Address {
+        rollup_kit::account::program_data_address(&self.program_id)
+    }
+
+    /// Sets (or with `None` removes) the upgrade authority recorded in the
+    /// program's ProgramData account, as a deploy and `solana program
+    /// set-upgrade-authority` would. Like the loader, removing it clears only
+    /// the option's tag and leaves the old address in the bytes after it.
+    pub fn set_upgrade_authority(&mut self, authority: Option<Address>) {
+        let address = self.program_data();
+        let mut data = self.data(&address);
+        assert_eq!(data[..4], [3, 0, 0, 0], "{address} is not a ProgramData account");
+        data[12] = u8::from(authority.is_some());
+        if let Some(authority) = authority {
+            data[13..45].copy_from_slice(authority.as_ref());
+        }
+        self.set_data(address, data);
+    }
+
     /// Airdrops 10 SOL to `keypair` and returns it.
     pub fn funded(&mut self, keypair: Keypair) -> Keypair {
         self.svm.airdrop(&keypair.pubkey(), 10_000_000_000).unwrap();

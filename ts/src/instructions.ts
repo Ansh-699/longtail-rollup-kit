@@ -23,6 +23,8 @@ export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 export const TOKEN_PROGRAM_ID = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const ATA_PROGRAM_ID = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const COMPUTE_BUDGET_PROGRAM_ID = address("ComputeBudget111111111111111111111111111111");
+/** The loader that deploys and upgrades programs. */
+export const UPGRADEABLE_LOADER_ID = address("BPFLoaderUpgradeab1e11111111111111111111111");
 /** MagicBlock's ephemeral SPL program, which also moves lamports to a delegated account. */
 export const EPHEMERAL_SPL_PROGRAM_ID = address("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
 /** All zeros: the validator of a program in local mode. */
@@ -93,6 +95,13 @@ export async function pda(program: Address, seeds: (string | ReadonlyUint8Array)
 
 /** The owner's canonical associated token account. */
 export const ataPda = (owner: Address, mint: Address) => pda(ATA_PROGRAM_ID, [addressBytes(owner), addressBytes(TOKEN_PROGRAM_ID), addressBytes(mint)]);
+
+/**
+ * The ProgramData account of `program`, where the loader records its upgrade
+ * authority: an init that requires the upgrade authority
+ * (`rollup_kit::account::require_upgrade_authority`) takes it.
+ */
+export const programDataPda = (program: Address) => pda(UPGRADEABLE_LOADER_ID, [addressBytes(program)]);
 
 /** `["magic-fee-vault", validator]` under the delegation program. */
 export const feeVaultPda = (validator: Address) => pda(DELEGATION_PROGRAM_ID, ["magic-fee-vault", addressBytes(validator)]);

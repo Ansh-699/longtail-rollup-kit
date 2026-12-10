@@ -3,10 +3,15 @@
 # rollup, then stops both and deletes their ledgers. Nothing leaves the
 # machine.
 #
-#   scripts/local-rollup.sh <program id>=<program.so> [...] -- <command> [args]
+#   scripts/local-rollup.sh <program id>=<program.so>[@<upgrade authority>] [...] -- <command> [args]
 #
-#   scripts/local-rollup.sh "$ID=target/deploy/counter.so" -- \
-#     node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --send
+#   scripts/local-rollup.sh "$ID=target/e2e/counter.so@target/e2e/authority.json" -- \
+#     node scripts/spike-counter.mjs --program "$ID" --authority target/e2e/authority.json --send
+#
+# A program is loaded with upgrades disabled, or with `@<upgrade authority>`
+# (a pubkey or a keypair file) as an upgradeable program whose ProgramData
+# names that key as its upgrade authority: an init that requires the upgrade
+# authority (rollup_kit::account::require_upgrade_authority) needs it.
 #
 # Needs `mb-test-validator` and `ephemeral-validator` on PATH
 # (`npm i -g @magicblock-labs/ephemeral-validator`; written against 2.0.3).
@@ -41,12 +46,21 @@ dir=${LOCAL_ROLLUP_DIR:-$PWD/.local-rollup}
 invocation="$*"
 programs=()
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do
-  programs+=(--bpf-program "${1%%=*}" "$(realpath "${1#*=}")")
+  id=${1%%=*}
+  spec=${1#*=}
+  so=${spec%@*}
+  if [ "$so" = "$spec" ]; then
+    programs+=(--bpf-program "$id" "$(realpath "$so")")
+  else
+    authority=${spec##*@}
+    [ -f "$authority" ] && authority=$(realpath "$authority")
+    programs+=(--upgradeable-program "$id" "$(realpath "$so")" "$authority")
+  fi
   shift
 done
 [ "${1:-}" = "--" ] && shift
 if [ $# -eq 0 ]; then
-  echo "usage: $0 <program id>=<program.so> [...] -- <command> [args]" >&2
+  echo "usage: $0 <program id>=<program.so>[@<upgrade authority>] [...] -- <command> [args]" >&2
   exit 2
 fi
 

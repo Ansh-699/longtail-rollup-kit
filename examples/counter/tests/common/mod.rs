@@ -45,9 +45,12 @@ pub struct World {
 }
 
 impl World {
-    /// The program loaded, nothing initialised. The admin is `env.payer`.
+    /// The program loaded, nothing initialised. The admin is `env.payer`,
+    /// which is also the program's upgrade authority.
     pub fn new() -> Self {
         let mut env = Env::new(ID, program_so!("counter"));
+        let admin = env.payer.pubkey();
+        env.set_upgrade_authority(Some(admin));
         let reporter = env.funded(Keypair::new_from_array([3; 32]));
         Self {
             env,
@@ -77,11 +80,22 @@ impl World {
         let mut data = vec![INIT];
         data.extend_from_slice(&validator);
         data.extend_from_slice(self.reporter.pubkey().as_ref());
-        let mut accounts = vec![ws(self.admin()), w(config()), w(sponsor()), r(SYSTEM)];
+        let mut accounts = self.init_accounts();
         if self.rollup() {
             accounts.extend(self.env.delegation_tail(&sponsor()));
         }
         self.env.send_payer(self.env.ix(data, accounts))
+    }
+
+    /// `Init`'s accounts before the delegation tail.
+    pub fn init_accounts(&self) -> Vec<AccountMeta> {
+        vec![
+            ws(self.admin()),
+            w(config()),
+            w(sponsor()),
+            r(SYSTEM),
+            r(self.env.program_data()),
+        ]
     }
 
     /// A funded wallet with an open counter.
