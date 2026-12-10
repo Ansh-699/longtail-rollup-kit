@@ -517,7 +517,11 @@ fn release_token_account(program_id: &Address, accounts: &[AccountView]) -> Prog
 /// vault_ata (w), destination (w), token_program, espl_program]`, data
 /// `amount u64`. Pays `amount` of the custodian's eata from the vault into
 /// `destination`, the custodian signing as the owner.
-fn withdraw_tokens(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+fn withdraw_tokens(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
     let [custodian, eata, vault, mint, vault_ata, destination, token_program, espl_program, ..] =
         accounts
     else {

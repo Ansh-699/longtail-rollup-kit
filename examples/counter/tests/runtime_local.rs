@@ -43,7 +43,13 @@ fn init_refuses_a_wrong_address_and_short_data() {
     let program_data = world.env.program_data();
     let wrong = world.env.ix(
         data.clone(),
-        vec![ws(admin), w(sponsor()), w(config()), r(SYSTEM), r(program_data)],
+        vec![
+            ws(admin),
+            w(sponsor()),
+            w(config()),
+            r(SYSTEM),
+            r(program_data),
+        ],
     );
     assert_err(world.env.send_payer(wrong), KitError::InvalidAccount);
     let short = world.env.ix(data[..40].to_vec(), world.init_accounts());
@@ -70,20 +76,29 @@ fn only_the_upgrade_authority_inits() {
     for wrong in [ID, program_data_address(&other), config()] {
         let mut accounts = good.clone();
         accounts[4] = r(wrong);
-        assert_err(send(&mut world, accounts, &[&admin]), KitError::InvalidAccount);
+        assert_err(
+            send(&mut world, accounts, &[&admin]),
+            KitError::InvalidAccount,
+        );
     }
     // The right address, but not the loader's, or not in the ProgramData
     // state.
     let program_data = world.env.program_data();
     let loader = world.env.owner(&program_data).unwrap();
     world.env.set_owner(program_data, SYSTEM);
-    assert_err(send(&mut world, good.clone(), &[&admin]), KitError::InvalidAccount);
+    assert_err(
+        send(&mut world, good.clone(), &[&admin]),
+        KitError::InvalidAccount,
+    );
     world.env.set_owner(program_data, loader);
     let recorded = world.env.data(&program_data);
     let mut buffer = recorded.clone();
     buffer[0] = 1;
     world.env.set_data(program_data, buffer);
-    assert_err(send(&mut world, good.clone(), &[&admin]), KitError::InvalidAccount);
+    assert_err(
+        send(&mut world, good.clone(), &[&admin]),
+        KitError::InvalidAccount,
+    );
     world.env.set_data(program_data, recorded);
 
     // Someone else signing, the authority not signing, a program whose
@@ -91,7 +106,10 @@ fn only_the_upgrade_authority_inits() {
     let squatter = world.env.funded(Keypair::new());
     let mut accounts = good.clone();
     accounts[0] = ws(squatter.pubkey());
-    assert_err(send(&mut world, accounts, &[&squatter]), KitError::Unauthorized);
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
+        KitError::Unauthorized,
+    );
     let mut accounts = good.clone();
     accounts[0] = w(admin.pubkey());
     assert_err(
@@ -101,8 +119,14 @@ fn only_the_upgrade_authority_inits() {
     // Upgrades disabled: the loader clears the option's tag and leaves the
     // old authority's address behind it, so the tag decides.
     world.env.set_upgrade_authority(None);
-    assert_eq!(world.env.data(&program_data)[13..45], *admin.pubkey().as_ref());
-    assert_err(send(&mut world, good.clone(), &[&admin]), KitError::Unauthorized);
+    assert_eq!(
+        world.env.data(&program_data)[13..45],
+        *admin.pubkey().as_ref()
+    );
+    assert_err(
+        send(&mut world, good.clone(), &[&admin]),
+        KitError::Unauthorized,
+    );
     assert!(!world.env.exists(&config()), "nothing was created");
 
     // The upgrade authority, once set, inits.

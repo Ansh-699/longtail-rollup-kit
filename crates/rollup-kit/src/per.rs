@@ -433,10 +433,9 @@ pub mod spl {
 
     pub use super::sdk::spl::{
         CloseEphemeralAta, CreateEphemeralAtaPermission, DelegateEphemeralAtaPermission,
-        DepositSplTokens, EphemeralSplDiscriminator, InitializeEphemeralAta,
-        InitializeGlobalVault, ResetEphemeralAtaPermission, UndelegateEphemeralAta,
-        UndelegateEphemeralAtaPermission, ASSOCIATED_TOKEN_PROGRAM_ID, ESPL_TOKEN_PROGRAM_ID,
-        TOKEN_PROGRAM_ID,
+        DepositSplTokens, EphemeralSplDiscriminator, InitializeEphemeralAta, InitializeGlobalVault,
+        ResetEphemeralAtaPermission, UndelegateEphemeralAta, UndelegateEphemeralAtaPermission,
+        ASSOCIATED_TOKEN_PROGRAM_ID, ESPL_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID,
     };
 
     /// `DelegateEphemeralAta` with the payer writable: the program pays the
@@ -637,16 +636,26 @@ pub mod spl {
             let read = EphemeralAta::try_from_bytes(&eata).unwrap();
             assert_eq!(
                 (read.owner, read.mint, read.amount),
-                (Address::new_from_array([1; 32]), Address::new_from_array([2; 32]), 700)
+                (
+                    Address::new_from_array([1; 32]),
+                    Address::new_from_array([2; 32]),
+                    700
+                )
             );
-            assert!(EphemeralAta::try_from_bytes(&eata[..72]).is_err(), "the official 72");
+            assert!(
+                EphemeralAta::try_from_bytes(&eata[..72]).is_err(),
+                "the official 72"
+            );
             let mut vault = [0u8; 65];
             vault[32..64].copy_from_slice(&[3; 32]);
             assert_eq!(
                 GlobalVault::try_from_bytes(&vault).unwrap().token_account,
                 Address::new_from_array([3; 32])
             );
-            assert!(GlobalVault::try_from_bytes(&vault[..32]).is_err(), "the official 32");
+            assert!(
+                GlobalVault::try_from_bytes(&vault[..32]).is_err(),
+                "the official 32"
+            );
         }
     }
 }

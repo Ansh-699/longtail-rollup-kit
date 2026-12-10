@@ -339,7 +339,13 @@ impl<'a> Commit<'a> {
                 accounts: &metas[..n],
                 data: &data[..len],
             },
-            &[self.payer, self.magic_context, self.fee_vault, first, second][..n],
+            &[
+                self.payer,
+                self.magic_context,
+                self.fee_vault,
+                first,
+                second,
+            ][..n],
             core::slice::from_ref(payer_signer),
         )
     }

@@ -522,7 +522,11 @@ impl Env {
     pub fn set_upgrade_authority(&mut self, authority: Option<Address>) {
         let address = self.program_data();
         let mut data = self.data(&address);
-        assert_eq!(data[..4], [3, 0, 0, 0], "{address} is not a ProgramData account");
+        assert_eq!(
+            data[..4],
+            [3, 0, 0, 0],
+            "{address} is not a ProgramData account"
+        );
         data[12] = u8::from(authority.is_some());
         if let Some(authority) = authority {
             data[13..45].copy_from_slice(authority.as_ref());

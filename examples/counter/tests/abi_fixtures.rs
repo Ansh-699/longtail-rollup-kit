@@ -174,7 +174,7 @@ fn other_programs(world: &mut World, owner: &Address) -> Other {
     // work fails the transaction: both instructions mean what they say.
     world
         .env
-        .send_all(&[create_ata.clone()], &[&admin])
+        .send_all(std::slice::from_ref(&create_ata), &[&admin])
         .expect("idempotent");
     let starved = world
         .env

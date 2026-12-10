@@ -163,7 +163,10 @@ fn one_intent_for_two_accounts_matches_bincode() {
         let (data, len) = encode_commit_indices(&indices).unwrap();
         assert_eq!(&data[..len], expected.as_slice());
     }
-    assert_eq!(encode_commit_indices(&[3]).unwrap().0[..COMMIT_DATA_LEN], encode_commit(3));
+    assert_eq!(
+        encode_commit_indices(&[3]).unwrap().0[..COMMIT_DATA_LEN],
+        encode_commit(3)
+    );
     assert!(encode_commit_indices(&[]).is_err());
     assert!(encode_commit_indices(&[3, 4, 5]).is_err());
 }

@@ -279,7 +279,17 @@ mod tests {
     async fn a_top_up_in_flight_is_not_sent_again() {
         let account = [5; 32];
         let (url, state) = chain(account).await;
-        let job = TopUp::new(&url, &url, &url, Keypair::from_seed(&[1; 32]), account, "payer".into(), 0.1, 0.2).unwrap();
+        let job = TopUp::new(
+            &url,
+            &url,
+            &url,
+            Keypair::from_seed(&[1; 32]),
+            account,
+            "payer".into(),
+            0.1,
+            0.2,
+        )
+        .unwrap();
         let set = |balance: u64, status: Value| {
             let mut s = state.lock().unwrap();
             (s.0, s.2) = (balance, status);
@@ -292,11 +302,17 @@ mod tests {
         job.check().await.unwrap();
         assert_eq!(sends(), 1);
         // Seen on Solana but not yet in the rollup: still waiting.
-        set(1_000, json!({ "err": null, "confirmationStatus": "confirmed" }));
+        set(
+            1_000,
+            json!({ "err": null, "confirmationStatus": "confirmed" }),
+        );
         job.check().await.unwrap();
         assert_eq!(sends(), 1);
         // It failed on Solana: another is sent.
-        set(1_000, json!({ "err": { "InstructionError": [0, "Custom"] } }));
+        set(
+            1_000,
+            json!({ "err": { "InstructionError": [0, "Custom"] } }),
+        );
         job.check().await.unwrap();
         assert_eq!(sends(), 2);
         // The rollup balance rose but is still under the minimum: that one

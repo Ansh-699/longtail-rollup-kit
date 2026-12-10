@@ -375,9 +375,8 @@ fn cancel_has_hydra_refund_the_book_and_frees_the_schedule() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
     let crank_address = crank::crank_address(&book(), &CRANK_SEED);
-    let cancel = |env: &mut Env, accounts: Vec<AccountMeta>| {
-        env.send_payer(env.ix(vec![CANCEL], accounts))
-    };
+    let cancel =
+        |env: &mut Env, accounts: Vec<AccountMeta>| env.send_payer(env.ix(vec![CANCEL], accounts));
     // No crank yet.
     assert_err(
         cancel(&mut env, cancel_accounts(crank_address)),
@@ -570,7 +569,9 @@ fn custodian() -> Address {
 /// in ephemeral-validator 2.0.3 accepted on the local private rollup
 /// (`scripts/spike-espl.mjs`, the custodian's path, 11 Dec 2026).
 fn token_call(env: &mut Env, data: Vec<u8>, accounts: Vec<AccountMeta>) -> MagicCall {
-    let meta = env.send_payer(env.ix(data, accounts)).expect("token instruction");
+    let meta = env
+        .send_payer(env.ix(data, accounts))
+        .expect("token instruction");
     let calls = recorded_calls(&meta, &spl::ESPL_TOKEN_PROGRAM_ID);
     assert_eq!(calls.len(), 1);
     calls[0].clone()
