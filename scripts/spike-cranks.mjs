@@ -20,10 +20,27 @@
 // checks that this is still so. A program that needs randomness either asks
 // on Solana before it delegates (Chit), or pays from a delegated PDA.
 import { address, generateKeyPairSigner, lamports } from "@solana/kit";
-import { addressBytes, Data, DELEGATION_PROGRAM_ID, delegationTail, instruction, MAGIC_PROGRAM_ID, MAGIC_VAULT_ID, pda, r, SYSTEM_PROGRAM_ID, w, ws, rs } from "../dist/index.js";
+import {
+  addressBytes,
+  crankPda,
+  crankSeed,
+  Data,
+  DELEGATION_PROGRAM_ID,
+  delegationTail,
+  HYDRA_EPHEMERAL_PROGRAM_ID,
+  instruction,
+  MAGIC_PROGRAM_ID,
+  MAGIC_VAULT_ID,
+  newNonce,
+  pda,
+  r,
+  SYSTEM_PROGRAM_ID,
+  w,
+  ws,
+  rs,
+} from "../dist/index.js";
 import { accountBytes, banner, options, rpcFor, send } from "./lib.mjs";
 
-const HYDRA_EPHEMERAL_PROGRAM_ID = address("eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf");
 const VRF_PROGRAM_ID = address("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 const SLOT_HASHES_SYSVAR = address("SysvarS1otHashes111111111111111111111111111");
@@ -93,7 +110,11 @@ const readBook = async (rpc) => {
 
 const payer = await funded();
 const book = await pda(program, ["book"]);
-const crank = await pda(HYDRA_EPHEMERAL_PROGRAM_ID, ["crank", addressBytes(book), CRANK_SEED]);
+// Each Schedule names a fresh nonce, the last 8 bytes of the crank's seed,
+// so nobody can know the crank's address before it exists; the book keeps
+// the address.
+let nonce = newNonce();
+let crank = await crankPda(book, crankSeed(CRANK_SEED, nonce));
 const identity = await pda(program, ["identity"]);
 
 await send(o, l1, "L1 Init (delegates the book)", [
@@ -110,7 +131,7 @@ check("Tick from a wallet instead of the crank is refused", direct !== null, dir
 // Crank: Tick every `interval` rollup slots, `runs` times, sponsored by the
 // book, the first run one interval after Schedule.
 const scheduled = await send(o, er, `ER Schedule (every ${o.interval} slots, ${o.runs} runs)`, [
-  instruction(program, new Data(OP.SCHEDULE).u64(o.interval).u64(o.runs), [
+  instruction(program, new Data(OP.SCHEDULE).raw(nonce).u64(o.interval).u64(o.runs), [
     w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID), r(INSTRUCTIONS_SYSVAR),
   ]),
 ], payer);
@@ -147,11 +168,11 @@ console.log(`      each run landed ${tickSlots.map((slot, k) => slot - due[k]).j
 // in the rollup).
 const lamportsOf = async (account) => (await accountBytes(er, account))?.lamports ?? 0n;
 const crankRent = (len) => BigInt((len + 60) * 32);
-const cancelIx = instruction(program, new Data(OP.CANCEL), [w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID)]);
+const cancelIx = () => instruction(program, new Data(OP.CANCEL), [w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID)]);
 const finished = await accountBytes(er, crank);
 console.log(`      after its runs the crank ${finished ? `still exists (${finished.data.length} bytes)` : "is gone: Hydra closed it"}`);
 let bookBefore = await lamportsOf(book);
-await send(o, er, "ER Cancel (the finished crank)", [cancelIx], payer);
+await send(o, er, "ER Cancel (the finished crank)", [cancelIx()], payer);
 const refundFinished = (await lamportsOf(book)) - bookBefore;
 check(
   "Cancel of the finished crank clears it and refunds its rent to the book",
@@ -159,16 +180,18 @@ check(
   `${refundFinished} lamports back`,
 );
 
+nonce = newNonce();
+crank = await crankPda(book, crankSeed(CRANK_SEED, nonce));
 const forever = await send(o, er, `ER Schedule (every ${o.interval} slots, forever)`, [
-  instruction(program, new Data(OP.SCHEDULE).u64(o.interval), [
+  instruction(program, new Data(OP.SCHEDULE).raw(nonce).u64(o.interval), [
     w(book), w(crank), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID), r(HYDRA_EPHEMERAL_PROGRAM_ID), r(INSTRUCTIONS_SYSVAR),
   ]),
 ], payer);
 const foreverCrank = await accountBytes(er, crank);
 const again = await until(async () => ((await readBook(er))?.ticks ?? 0n) >= runs + 2n, 30_000);
-check("a forever crank on the same seed runs", !again.timedOut && foreverCrank?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `ticks ${(await readBook(er))?.ticks} after ${again.ms} ms (${forever ? "scheduled" : ""})`);
+check("a forever crank at a fresh nonce runs", !again.timedOut && foreverCrank?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `ticks ${(await readBook(er))?.ticks} after ${again.ms} ms (${forever ? "scheduled" : ""})`);
 bookBefore = await lamportsOf(book);
-await send(o, er, "ER Cancel (the forever crank)", [cancelIx], payer);
+await send(o, er, "ER Cancel (the forever crank)", [cancelIx()], payer);
 const refund = (await lamportsOf(book)) - bookBefore;
 const ticksAtCancel = (await readBook(er))?.ticks;
 check(

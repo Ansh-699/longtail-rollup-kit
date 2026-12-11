@@ -24,6 +24,7 @@ Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 
 | The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 17 tests, the calls against recorders, each pinned to the official crate's bytes or, where the kit builds the call itself, to what the deployed program accepted on the local rollup |
 | On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
 | A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
+| Anyone can block an account the rollup has not created yet by funding its address on Solana; a nonce in the address stops it | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-squat.mjs ... --send` on 11 Dec 2026: 8 of 8 at bcf32fb (an ephemeral account, a crank and a permission at fixed addresses all blocked), 13 of 13 at the nonce (refused with `AddressTaken`, made at a fresh nonce, untouched when funded afterwards). LiteSVM: the same refusals before the Magic program, Hydra or the permission program is called |
 | A Hydra crank fires a scheduled instruction on its own, once an interval from one interval after it is made, and stops after its runs; a program cancels its crank and gets the rent back; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 16 of 16 checks on 11 Dec 2026 against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
 | Ephemeral token accounts: a vault, an eata each for a wallet and a program's custodian PDA, deposits, delegation, a transfer inside the rollup, undelegation by the owner only, withdrawal; the deployed sizes (eata 80 bytes, vault 65) and the two builders the official crate gets wrong | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-espl.mjs ... --send`: 14 of 14 checks on 11 Dec 2026, the wallet through `rollup-kit-web`, the custodian through `per::spl` by CPI |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
@@ -147,9 +148,21 @@ Keep opcodes below 196, the first byte of that discriminator.
 
 **Session keys.** `session::open` and `session::close` are whole instruction handlers. An instruction that accepts a session reads the owner from the account and calls `session::authorize(program_id, signer, &owner, rest.first(), ACTION)`. An instruction that must not accept one derives the account from the signer instead, so a session key simply has no account there.
 
-**A reference value.** Embed `reference::Slot` in a board account and call `slot.post(value, confidence, publish_time, now()?, &Caps::DEFAULT)` from the reporter's instruction; consumers check `slot.is_fresh(now, max_age)`. In rollup mode the board is an ephemeral account (`magicblock::create_ephemeral`), in local mode an ordinary one.
+**A reference value.** Embed `reference::Slot` in a board account and call `slot.post(value, confidence, publish_time, now()?, &Caps::DEFAULT)` from the reporter's instruction; consumers check `slot.is_fresh(now, max_age)`. In rollup mode the board is an ephemeral account (`magicblock::create_ephemeral`) at `["board", nonce]`, the nonce kept by the sponsor (next rule), in local mode an ordinary one.
 
 **Tests.** `tests/common/mod.rs` wraps `rollup_kit_test::Env` with one method per instruction that appends the tails when a validator is set. `runtime_local.rs` runs everything in local mode; `runtime_rollup.rs` loads a delegation program and the mock Magic program; `abi_fixtures.rs` writes the client fixtures.
+
+**Addresses nobody can block.** Anyone can stop the rollup from ever creating an account whose address they can work out in advance: they send lamports to it on Solana (about 0.001 SOL), the rollup then shows a system account there, and the Magic program (ephemeral accounts), Hydra (cranks) and the permission program all refuse to create over it ("invalid account data for instruction", Spike 4). Nothing can undo it. Accounts created on Solana with `create_pda` are safe: it takes over a funded address. So every account the rollup creates gets a nonce:
+
+1. The creating instruction takes the nonce in its data: 8 bytes the client picks at random for that transaction (`newNonce()`). `magicblock::read_nonce` refuses all zeros, so a parent can keep zeros for "not made yet".
+2. The nonce is the account's last seed (`["board", nonce]`); a crank's seed ends with it (`crank::nonce_seed(base, &nonce)` puts it in the last 8 of the 32 bytes).
+3. The same instruction writes the nonce into the account's parent: an account the rollup holds that the instruction writes anyway (the sponsor that pays the rent, a circle, a book). Not a mainnet-only account: a rollup transaction cannot write it, and a nonce written there first, or in an earlier rollup transaction, is public before the account exists. For a crank, keeping its address does as well (the program never signs for it).
+4. Every reader (program, client, service, app) derives the address from the parent's nonce: `load::<T, 2>(view, &[SEED, &parent.nonce], ...)` in the program, `pda(program, ["board", nonce])` or `crankPda(sponsor, crankSeed(base, nonce))` in TypeScript. An instruction that reads the account takes the parent too, if it did not already.
+5. A creation at an address someone funded is refused with `AddressTaken` (0x6B0A) before anything is created (`magicblock::require_free`, which `create_ephemeral`, the crank helpers and `acl::set_members` call), and the client sends again with a fresh nonce: `withFreshNonce(attempt)`. Never reuse a nonce: a failed transaction can show it.
+
+It holds against someone who watches everything public: the nonce first appears in the transaction that creates the account, and the account exists once that transaction lands. Funding the address after that changes nothing in the rollup (Spike 4: the board took a post and the crank ran all its runs after their addresses were funded on Solana). What it does not cover: accounts made in separate transactions each need their own nonce (one made later at an already public nonce can be blocked); a permission's address follows from the account it guards, so seal an ephemeral account in the transaction that makes it, while a delegated account's permission is known once the account exists on Solana and can be blocked whatever you do (`sealed`'s `Seal`, kept that way to show it); and a rollup restart that drops ephemeral accounts (not seen locally) leaves the old nonce public, so the account is made again at a fresh one.
+
+What it costs (LiteSVM, the counter, 11 Dec 2026): 8 bytes of instruction data in the creating call; 8 bytes in the parent per nonce (the counter's sponsor went from 24 to 32 bytes, 55,680 lamports more rent on Solana); one more account in each instruction that reads the account and did not take the parent before (the counter's `PostReference` went from 889 to 1,137 compute units and `Bump` from 755 to 1,014, loading the sponsor). Creating pays the bump search over the new seeds, 1,500 units a try and two tries on average for a random nonce: the old fixed `["board"]` found its bump at the first try, the test's nonce `[9; 8]` at the third, so `InitBoard` went from 3,458 to 6,529 units in local mode and from 4,070 to 7,146 in rollup mode. What a product must store: one nonce per account the rollup creates (or per group it creates in one transaction), in that account's parent, and nothing for a crank whose address it already keeps.
 
 Rules that are easy to get wrong:
 
@@ -169,7 +182,7 @@ Rules that are easy to get wrong:
 
 `pinocchio` and `pinocchio_system` are re-exported. `seeds!(a, b, &bump)` builds the `[Seed; N]` of a PDA signer.
 
-`Error` (`repr(u32)`, converts to `ProgramError::Custom`): `InvalidInstruction 0x6B00`, `InvalidAccount`, `AlreadyInitialized`, `ArithmeticOverflow`, `Unauthorized`, `MagicBlockInvalidAccount`, `InvalidValue`, `ConfidenceTooWide`, `StalePost`, `MoveTooLarge 0x6B09`.
+`Error` (`repr(u32)`, converts to `ProgramError::Custom`): `InvalidInstruction 0x6B00`, `InvalidAccount`, `AlreadyInitialized`, `ArithmeticOverflow`, `Unauthorized`, `MagicBlockInvalidAccount`, `InvalidValue`, `ConfidenceTooWide`, `StalePost`, `MoveTooLarge 0x6B09`, `AddressTaken 0x6B0A` (an address the rollup is to create an account at holds lamports someone sent it: send again at a fresh nonce).
 
 **`account`**
 
@@ -201,7 +214,8 @@ Rules that are easy to get wrong:
 | `commit.commit_two(first, second, &payer_signer)` | One intent that commits two accounts (`second` may be the fee payer itself): one commit instead of two |
 | `commit.commit_and_undelegate(first, Option<second>, &payer_signer)` | One or two accounts |
 | `commit.commit_with_action(account, &payer_signer, &destination, data, &[(&address, writable)])` | One action, at most 64 bytes of data (Equinox: 16) and 12 accounts, 120,000 compute units, paid from the escrow `["balance", payer, 255]` under the delegation program |
-| `create_ephemeral(sponsor, account, vault, magic_program, data_len, &signers)` | Sponsor and account both sign |
+| `create_ephemeral(sponsor, account, vault, magic_program, data_len, &signers)` | Sponsor and account both sign. Refuses an address someone funded (`AddressTaken`): give the account a nonce |
+| `Nonce` (`[u8; 8]`), `read_nonce(&mut Reader)`, `require_free(account)` | The creator's nonce (all zeros refused, `InvalidValue`); `AddressTaken` for a system account holding lamports and no data, what a stranger's transfer leaves. "Addresses nobody can block" |
 | `close_ephemeral(sponsor, account, vault, magic_program, &sponsor_signer)` | |
 | `ephemeral_rent(len) -> u64` | `(len + 60) * 32`, what Equinox funds a sponsor with |
 | `external_undelegate(program_id, accounts, data)` | The callback; only the delegation program's PDA-signed buffer passes |
@@ -237,6 +251,7 @@ Rules that are easy to get wrong:
 | `crank::schedule_at(..., authority, start_slot, interval_slots, remaining, ScheduledIx, &signers)` | The first run at `start_slot` (refused if already past), `remaining` 0 = forever |
 | `crank::cancel(authority, crank, vault, magic_program, hydra_program, &signers)` | Hydra closes the crank and refunds `(len + 60) * 32` lamports to the authority, which signs. In the rollup the authority must be a delegated account of the program (the sponsor PDA): a wallet cannot take the refund there |
 | `crank::{require_hydra_crank, crank_address, ScheduledIx, SchedMeta, HYDRA_EPHEMERAL_PROGRAM_ID}` | A scheduled instruction has no signers and proves its caller from the instructions sysvar |
+| `crank::nonce_seed(base, &nonce)` | `base` with its last 8 bytes replaced by the nonce: a crank address nobody can know before it exists. The schedule helpers refuse a funded crank address (`AddressTaken`), and `acl::seal` / `set_members` a funded permission address |
 | `spl::{InitializeEphemeralAta, InitializeGlobalVault, DepositSplTokens, UndelegateEphemeralAta, ...}` | The official builders the deployed program accepts, re-exported. `UndelegateEphemeralAta`'s `payer` must be the eata's owner |
 | `spl::DelegateEphemeralAta` | The kit's own: the payer writable (the official one passes it read-only and the delegation fails with "writable privilege escalated"). Same fields as the official |
 | `spl::WithdrawSplTokens { owner, eata, vault, mint, vault_ata, destination, token_program, amount }` | The kit's own: the owner first, signing (the official one puts its signer sixth and is refused) |
@@ -261,6 +276,7 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 | `add_program(id, path)`, `load_delegation_program() -> bool`, `load_mock_delegation_program()`, `load_mock_magic_program()`, `load_recorder(id)` | |
 | `delegation_tail(&account)`, `commit_tail(&validator)`, `is_delegated`, `enter_rollup(&[..])`, `leave_rollup(&[..])` | |
 | `stage_ephemeral(address, len)` | Before an instruction that creates an ephemeral account against the mock |
+| `squat(address)` | What a stranger can do to any address: a system account with no data holding the rent-exempt minimum. A rollup create there is refused with `AddressTaken` |
 | `magic_calls(&meta)`, `recorded_calls(&meta, &program)` -> `Vec<MagicCall>` | `call.data`, `call.accounts`, `call.instruction()`, `call.bundle()`, `call.committed()`, `call.undelegated()`, `call.actions()` |
 | `run_actions(&call)`, `mock_undelegate(&account, &seeds)` | |
 | `w`, `r`, `ws`, `rs`, `assert_err(result, error)`, `code(error)`, `read::<T>(bytes)`, `so_path`, `dlp_so` | `assert_err` takes a kit error, a program's own error or a built-in `ProgramError` |
@@ -290,6 +306,7 @@ let mut env = Env::new(ID, program_so!("counter"));   // $SBF_OUT_DIR, else ../.
 | `session` | `createSession(program, owner, seconds)`, `sessionSigner`, `sessionPda`, `openSessionInstruction`, `closeSessionInstruction`, `sessionActive`, `actor` |
 | `signers` | `privySigner(signTransaction, wallet)`, `walletStandardSigner(wallet, account)`, `mobileWalletSigner({ transact, address, identity })`, `keyPairSigner`, `noSigner` |
 | `errors` | `KIT_ERRORS`, `programError(failure, table)`, `customCode(failure)` (the custom error code as a number, from a thrown `send` error, a decoded transaction error or text) |
+| `nonce` | `newNonce()` (8 random bytes, never all zeros), `crankSeed(base, nonce)`, `crankPda(sponsor, seed)`, `withFreshNonce(attempt, tries = 3)` (a fresh nonce for each try while the program answers `AddressTaken`), `ADDRESS_TAKEN`, `NONCE_SIZE`, `HYDRA_EPHEMERAL_PROGRAM_ID` |
 | `espl` | `initializeGlobalVault`, `initializeEphemeralAta`, `depositSplTokens`, `delegateEphemeralAta` (payer writable), `undelegateEphemeralAta` (the owner signs), `withdrawSplTokens` (owner first), `eataPda`, `globalVaultPda`, `globalVaultTokenPda`, `decodeEata`, `decodeGlobalVault`, `EATA_SIZE` 80, `GLOBAL_VAULT_SIZE` 65, `Espl` |
 | `rollup-kit-web/scripts` | `options`, `loadSigner`, `rpcFor`, `send(o, rpc, label, instructions, payer, extra?, log?, logsFrom?)` (a dry run unless `--send`; a failure throws with `signature`, `err`, `code` and `logs`, the logs read on `logsFrom` when `rpc` gives none), `customCode`, `accountBytes`, `banner`, `login(door, signer)` (a private rollup's front door) |
 
@@ -340,6 +357,8 @@ What a product must change is in the last column.
 
 | Where | What | A product |
 | --- | --- | --- |
+| `magicblock::create_ephemeral`, the `per::crank` schedule helpers, `per::acl::seal` and `set_members` | Refuse an address someone funded on Solana (a system account with lamports and no data) with the new `Error::AddressTaken` (0x6B0A) before the Magic program, Hydra or the permission program is called; those programs answered "invalid account data for instruction" and the account could never be made. New: `magicblock::{Nonce, read_nonce, require_free}`, `crank::nonce_seed`; `rollup-kit-test` `Env::squat`; `rollup-kit-web` `newNonce`, `crankSeed`, `crankPda`, `withFreshNonce`, `ADDRESS_TAKEN`, `NONCE_SIZE`, `HYDRA_EPHEMERAL_PROGRAM_ID`, `AddressTaken` in `KIT_ERRORS`. See "Addresses nobody can block" | Nothing breaks: a create at a free address is unchanged, `stage_ephemeral` still works, no product matches the kit's errors without a wildcard. Every product moves each account the rollup creates, and each crank seed, to a nonce kept in a parent the creating instruction writes, and its clients derive the addresses from it (part 2). A LiteSVM test of the block: `env.squat(address)` then the create, expecting `KitError::AddressTaken` |
+| `examples/counter`, `examples/sealed`, `scripts/spike-counter.mjs`, `scripts/spike-cranks.mjs` | The counter's board is `["board", nonce]`, its nonce in `Sponsor.board_nonce` (the sponsor is 32 bytes); `InitBoard` takes the nonce, `PostReference` and `Bump` take the sponsor. The sealed `Schedule` takes a nonce first; its crank seed ends with it. `scripts/spike-squat.mjs` is new (Spike 4) | Nothing: examples |
 | `scripts/local-rollup.sh` (exit codes, lock) | The free-space guard exits **73** (it exited 1, as a failed check does); a validator or helper that does not come up exits **70** (was 1). Callers now take the lock **in the order they came**: each queues a ticket (arrival time, pid, the pid's start time) in `<lock>.queue`, only the first live ticket tries the lock, and a dead caller's ticket is dropped (flock alone let a caller wait 1,069 s behind three later ones, Buffer). The waiting line says how many wait ahead. `<lock>.who` is removed when the run ends, so it names a holder only while there is one | Treat 73 as "not enough disk to start" and 70 as "the stack did not start", like 74 and 75: not a failed check. Nothing else changes |
 
 ## How Solana is used
@@ -360,10 +379,10 @@ Two test fixtures were recorded from the keyless public API (`/simple/price` by 
 crates/rollup-kit/        src/{lib,account,reader,magicblock,session,reference,per}.rs  tests/encodings.rs
 crates/rollup-kit-test/   src/lib.rs  mocks/{magic,dlp}  fixtures/*.so
 crates/feed-kit/          src/{plan,client,budget,cache,reference,reporter,status,solana,rpc,topup}.rs  tests/
-ts/                       src/{execute,accounts,instructions,session,signers,errors,spl,espl,relay}.ts  test/  fixtures/kit.json
+ts/                       src/{execute,accounts,instructions,nonce,session,signers,errors,spl,espl,relay}.ts  test/  fixtures/kit.json
 examples/counter/         src/lib.rs  tests/{common,runtime_local,runtime_rollup,abi_fixtures}
 examples/sealed/          src/lib.rs  tests/runtime.rs
-scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  spike-sealed.mjs  spike-cranks.mjs  spike-espl.mjs  secret-scan.sh  build-mocks.sh
+scripts/                  lib.mjs  local-rollup.sh  spike-counter.mjs  spike-sealed.mjs  spike-cranks.mjs  spike-espl.mjs  spike-squat.mjs  secret-scan.sh  build-mocks.sh
 toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 ```
 
@@ -463,4 +482,21 @@ Tokens go into the rollup and back two ways at once: a wallet through `rollup-ki
 | Does the withdrawal work? | With the owner first, yes, for both; with the owner sixth (the official Rust builder's order) it is refused (`MissingRequiredSignature`). All 1,000 tokens accounted for at the end |
 
 Broker's runs (10 Dec) add what this spike does not repeat: the official `DelegateEphemeralAta` (payer read-only) fails inside a program with "writable privilege escalated", and an owner the rollup holds as delegated cannot undelegate its eata (the Magic program wants a fee vault the token program does not pass).
+
+### Spike 4: addresses a stranger can block, and the nonce (passes locally)
+
+```sh
+LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh "$COUNTER=<dir>/counter.so@$AUTHORITY" "$SEALED=<dir>/sealed.so" -- \
+  node scripts/spike-squat.mjs --counter "$COUNTER" --sealed "$SEALED" --authority "$AUTHORITY" --send
+```
+
+A stranger with no role sends 1,000,000 lamports on Solana to an address before the rollup creates an account there. On 11 Dec 2026:
+
+| Question | Measured locally |
+| --- | --- |
+| What does the rollup then show at that address? | A system account holding the stranger's lamports, no data |
+| Can the rollup still create there? (bcf32fb, the examples' fixed addresses; 8 of 8) | No. The counter's `InitBoard` at `["board"]`: "Program Magic111... failed: invalid account data for instruction". The sealed crank (`["crank", book, seed]`): "Program eHyd5... failed: invalid account data for instruction". The delegated book's permission: "Program ACLseo... failed: invalid account data for instruction" |
+| With a nonce? (HEAD; 13 of 13) | The stranger funded the address of one nonce: `InitBoard` and `Schedule` there are refused with `AddressTaken` (0x6b0a) before the Magic program or Hydra is called, and nothing changes; `withFreshNonce` takes the next nonce and both are made; the sponsor keeps the board's nonce and the book the crank's address |
+| Does funding the address after the account exists matter? | No: the board (0 lamports and 48 bytes in the rollup) took a post, and the crank (223 bytes) ran all 4 of its runs after the stranger funded their addresses |
+| A delegated account's permission? | Still blocked: the address follows from the book, which is public on Solana. Refused with `AddressTaken` |
 

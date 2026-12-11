@@ -30,6 +30,7 @@ import {
   instruction,
   MAGIC_PROGRAM_ID,
   MAGIC_VAULT_ID,
+  newNonce,
   pda,
   addressBytes,
   programDataPda,
@@ -100,7 +101,10 @@ if (!o.send) {
 const config = await pda(program, ["config"]);
 const programData = await programDataPda(program);
 const sponsor = await pda(program, ["sponsor"]);
-const board = await pda(program, ["board"]);
+// The board's address ends with a nonce picked when it is made, which the
+// sponsor keeps; until then there is no board to name.
+let boardNonce = newNonce();
+let board = await pda(program, ["board", boardNonce]);
 const counter = await pda(program, ["counter", addressBytes(me.address)]);
 const tally = await pda(program, ["tally", addressBytes(me.address)]);
 const commit = await commitTail(validator);
@@ -115,12 +119,12 @@ const ix = {
       ws(me.address), r(config), w(counter), w(tally), r(SYSTEM_PROGRAM_ID), ...(await delegationTail(counter, program)),
     ]),
   initBoard: () =>
-    instruction(program, new Data(OP.INIT_BOARD), [
+    instruction(program, new Data(OP.INIT_BOARD).raw(boardNonce), [
       ws(me.address), r(config), w(sponsor), w(board), r(SYSTEM_PROGRAM_ID), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID),
     ]),
   postReference: (value, publishTime) =>
-    instruction(program, new Data(OP.POST_REFERENCE).i64(value).u64(0).i64(publishTime), [rs(me.address), r(config), w(board)]),
-  bump: (amount) => instruction(program, new Data(OP.BUMP).u64(amount), [rs(me.address), w(counter), r(board)]),
+    instruction(program, new Data(OP.POST_REFERENCE).i64(value).u64(0).i64(publishTime), [rs(me.address), r(config), r(sponsor), w(board)]),
+  bump: (amount) => instruction(program, new Data(OP.BUMP).u64(amount), [rs(me.address), w(counter), r(sponsor), r(board)]),
   settle: () => instruction(program, new Data(OP.SETTLE), [rs(me.address), r(config), w(counter), w(sponsor), r(tally), ...commit]),
   checkpoint: () => instruction(program, new Data(OP.CHECKPOINT), [rs(me.address), r(config), w(counter), w(sponsor), ...commit]),
   record: () => instruction(program, new Data(OP.RECORD), [r(counter), w(tally)]),
@@ -141,11 +145,12 @@ const readTally = async () => {
   return a && a.data.length >= 64 ? { owner: a.owner, recorded: u64(a.data, 48), records: u64(a.data, 56) } : null;
 };
 const lamportsOf = async (rpc, account) => (await accountBytes(rpc, account))?.lamports ?? null;
-// Sponsor: commits @16.
+// Sponsor: commits @16, the board's nonce @24..32.
 const sponsorCommits = async (rpc) => {
   const a = await accountBytes(rpc, sponsor);
   return a && a.data.length >= 24 ? u64(a.data, 16) : null;
 };
+const sponsorBoardNonce = async (rpc) => (await accountBytes(rpc, sponsor))?.data.slice(24, 32);
 
 if (!o.send) {
   await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
@@ -191,6 +196,8 @@ await step("InitBoard (ephemeral)", er, [ix.initBoard()], me);
 const boardEr = await accountBytes(er, board);
 check("board exists in the rollup, owned by the program", boardEr?.owner === program, `${boardEr?.data.length} bytes`);
 check("board does not exist on L1", (await accountBytes(l1, board)) === null);
+const kept = await sponsorBoardNonce(er);
+check("the sponsor keeps the board's nonce, and the board is found from it", kept && (await pda(program, ["board", kept])) === board, kept ? Buffer.from(kept).toString("hex") : "no nonce");
 const sponsorAfterBoard = await lamportsOf(er, sponsor);
 console.log(`      sponsor paid ${sponsorBefore - sponsorAfterBoard} lamports of ephemeral rent (kit formula: (48 + 60) * 32 = 3456)`);
 
