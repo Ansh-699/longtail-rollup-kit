@@ -51,14 +51,22 @@
 # of LOCAL_ROLLUP_MINUTES (default 2: say how long a longer run lasts), plus
 # the floor; LOCAL_ROLLUP_MIN_FREE_GB replaces the whole sum. During the run
 # a watchdog stops it, command and validators, once free space falls under
-# LOCAL_ROLLUP_FLOOR_MB (default 300), and the launcher exits 74: a disk
-# that fills kills the rollup (StorageFull) and every build on the machine.
+# LOCAL_ROLLUP_FLOOR_MB (default 300): a disk that fills kills the rollup
+# (StorageFull) and every build on the machine.
 #
-# One run at a time on this machine: the ports are fixed. A second caller
-# waits for the first to finish, up to LOCAL_ROLLUP_WAIT seconds (default
-# 7200), on a lock file outside every repository (LOCAL_ROLLUP_LOCK, default
-# ~/.cache/rollup-kit/local-rollup.lock), and says whose run it waits for.
-# A caller that gives up exits with 75 and touches nothing.
+# One run at a time on this machine: the ports are fixed. Callers wait on a
+# lock file outside every repository (LOCAL_ROLLUP_LOCK, default
+# ~/.cache/rollup-kit/local-rollup.lock) and take it in the order they came,
+# each up to LOCAL_ROLLUP_WAIT seconds (default 7200) in all, saying whose
+# run holds it and how many wait ahead. `<lock>.who` names the run holding
+# it, and only while it does.
+#
+# Exit codes: the command's own, or
+#   73  not started: less free disk than the guard asks for
+#   74  stopped by the disk watchdog during the run
+#   75  gave up waiting for the lock; touched nothing
+#   70  a validator or helper did not come up (see its log)
+#   2   wrong arguments
 set -euo pipefail
 
 dir=${LOCAL_ROLLUP_DIR:-$PWD/.local-rollup}
@@ -83,22 +91,49 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 lock=${LOCAL_ROLLUP_LOCK:-$HOME/.cache/rollup-kit/local-rollup.lock}
-mkdir -p "$(dirname "$lock")"
+queue=$lock.queue
+mkdir -p "$queue"
 # The validators inherit the lock, so validators that outlive a killed
 # launcher still hold it: nobody starts against ports they occupy.
 exec 9<>"$lock"
-if ! flock -n 9; then
-  wait_s=${LOCAL_ROLLUP_WAIT:-7200}
-  echo "local-rollup: waiting up to $wait_s s for the run that holds $lock ($(cat "$lock.who" 2>/dev/null || echo "holder unknown"))" >&2
-  waited=$SECONDS
-  if ! flock -w "$wait_s" 9; then
-    echo "local-rollup: gave up after $wait_s s; that run still holds $lock" >&2
+# flock alone hands a freed lock to any waiter, so a caller could wait
+# behind later ones for good. Each caller queues a ticket named by its
+# arrival time, pid and the pid's start time, and only the first live
+# ticket tries the lock. A ticket whose process is gone is dropped.
+started_at() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+ticket="$queue/$(date +%s%N)-$$-$(started_at $$)"
+echo "pid $$ in $PWD since $(date '+%F %T'): $invocation" >"$ticket"
+trap 'rm -f "$ticket"' EXIT
+live_tickets() {
+  local name pid start
+  for name in $(ls "$queue" | sort); do
+    IFS=- read -r _ pid start <<<"$name"
+    if [ "$(started_at "$pid")" = "$start" ]; then echo "$name"; else rm -f "$queue/$name"; fi
+  done
+}
+wait_s=${LOCAL_ROLLUP_WAIT:-7200}
+waited=$SECONDS
+said=
+until [ "$(live_tickets | head -1)" = "${ticket##*/}" ] && flock -n 9; do
+  if [ -z "$said" ]; then
+    ahead=$(($(live_tickets | sed "/^${ticket##*/}\$/,\$d" | wc -l)))
+    echo "local-rollup: waiting up to $wait_s s for the run that holds $lock ($(cat "$lock.who" 2>/dev/null || echo "holder unknown")), $ahead waiting ahead" >&2
+    said=1
+  fi
+  if [ $((SECONDS - waited)) -ge "$wait_s" ]; then
+    echo "local-rollup: gave up after $wait_s s; another run still holds $lock or waits ahead" >&2
     exit 75
   fi
-  echo "local-rollup: got the lock after $((SECONDS - waited)) s" >&2
-fi
+  sleep 1
+done
+rm -f "$ticket"
+[ -n "$said" ] && echo "local-rollup: got the lock after $((SECONDS - waited)) s" >&2
 echo "pid $$ in $PWD since $(date '+%F %T'): $invocation" >"$lock.who"
+trap 'rm -f "$lock.who"' EXIT
 
 mkdir -p "$dir"
 floor_mb=${LOCAL_ROLLUP_FLOOR_MB:-300}
@@ -106,8 +141,8 @@ minutes=${LOCAL_ROLLUP_MINUTES:-2}
 free_mb() { echo $(($(df --output=avail -k "$dir" | tail -1) / 1024)); }
 need_gb=${LOCAL_ROLLUP_MIN_FREE_GB:-$(awk -v m="$minutes" -v f="$floor_mb" 'BEGIN { printf "%.2f", 8.1 + 0.17 * m + f / 1024 }')}
 if [ "$(free_mb)" -lt "$(awk -v gb="$need_gb" 'BEGIN { printf "%d", gb * 1024 }')" ]; then
-  echo "local-rollup: needs $need_gb GB free under $dir (8.1 GB the rollup preallocates, 0.17 GB a minute for $minutes minutes, a $floor_mb MB floor), found $(awk -v mb="$(free_mb)" 'BEGIN { printf "%.2f", mb / 1024 }') GB" >&2
-  exit 1
+  echo "local-rollup: needs $need_gb GB free under $dir (8.1 GB the rollup preallocates, 0.17 GB a minute for $minutes minutes, a $floor_mb MB floor), found $(awk -v mb="$(free_mb)" 'BEGIN { printf "%.2f", mb / 1024 }') GB (exit 73)" >&2
+  exit 73
 fi
 
 cat >"$dir/er.toml" <<EOF
@@ -163,10 +198,9 @@ cleanup() {
   else
     echo "local-rollup: still running after cleanup: ${left[*]}" >&2
   fi
+  rm -f "$lock.who"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 healthy() {
   curl -s -m 2 "$1" -X POST -H 'content-type: application/json' \
@@ -177,8 +211,8 @@ wait_for() {
     healthy "$1" && return 0
     sleep 1
   done
-  echo "local-rollup: $2 did not come up; see $dir/$2.log" >&2
-  exit 1
+  echo "local-rollup: $2 did not come up; see $dir/$2.log (exit 70)" >&2
+  exit 70
 }
 
 # shellcheck disable=SC2206 # extra validator arguments are words on purpose

@@ -1,6 +1,6 @@
 import { AccountRole, address, generateKeyPairSigner, getCompiledTransactionMessageDecoder, getPublicKeyFromAddress, getTransactionDecoder, signatureBytes, verifySignature, type Address } from "@solana/kit";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -254,18 +254,21 @@ describe("local-rollup launcher lock", () => {
       expect(existsSync(join(root, "rollup")), "nothing touched").toBe(false);
 
       // Waiting long enough, it takes the lock once the first run lets go,
-      // and only then reaches its own checks (here the free-space guard).
+      // and only then reaches its own checks (here the free-space guard,
+      // which has its own exit code). It names no holder once it is gone.
       await hold(lock, 1);
       const waited = await launch({ ...env, LOCAL_ROLLUP_WAIT: "20" });
       expect(waited.err).toContain("got the lock after");
       expect(waited.err).toContain("needs 1000000 GB free");
-      expect(waited.code).toBe(1);
-      expect(readFileSync(`${lock}.who`, "utf8")).toContain("X=/dev/null -- true");
+      expect(waited.code).toBe(73);
+      expect(existsSync(`${lock}.who`), "the holder's name goes with it").toBe(false);
 
-      // A free lock is taken at once.
+      // A free lock is taken at once, past the ticket of a caller that died.
+      writeFileSync(join(`${lock}.queue`, "0000000000000000001-999999999-1"), "pid 999999999: gone");
       const free = await launch(env);
       expect(free.err).not.toContain("waiting");
       expect(free.err).toContain("needs 1000000 GB free");
+      expect(readdirSync(`${lock}.queue`), "the dead ticket is dropped").toEqual([]);
 
       // Without an override the guard budgets the run's length: 8.1 GB, 0.17
       // GB a minute and the floor.
@@ -273,9 +276,58 @@ describe("local-rollup launcher lock", () => {
       const long = await launch({ ...budgeted, LOCAL_ROLLUP_MINUTES: "100000", LOCAL_ROLLUP_FLOOR_MB: "1024" });
       expect(long.err).toContain("needs 17009.10 GB free");
       expect(long.err).toContain("0.17 GB a minute for 100000 minutes, a 1024 MB floor");
-      expect(long.code).toBe(1);
+      expect(long.code).toBe(73);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("lets a caller that came earlier go first, even while the lock is free", async () => {
+    const root = mkdtempSync(join(tmpdir(), "local-rollup-queue-"));
+    const lock = join(root, "lock");
+    const env = { LOCAL_ROLLUP_LOCK: lock, LOCAL_ROLLUP_DIR: join(root, "rollup"), LOCAL_ROLLUP_MIN_FREE_GB: "1000000", LOCAL_ROLLUP_WAIT: "20" };
+    const earlier = spawn("sleep", ["2"]);
+    try {
+      // The ticket a caller that arrived a second ago leaves: its arrival
+      // time, its pid and that pid's start time.
+      mkdirSync(`${lock}.queue`, { recursive: true });
+      const start = readFileSync(`/proc/${earlier.pid}/stat`, "utf8").replace(/.*\) /s, "").split(" ")[19];
+      writeFileSync(join(`${lock}.queue`, `${BigInt(Date.now() - 1000) * 1_000_000n}-${earlier.pid}-${start}`), "an earlier caller");
+      const result = await launch(env);
+      expect(result.err).toContain("1 waiting ahead");
+      expect(result.err).toContain("got the lock after");
+      expect(result.code).toBe(73);
+    } finally {
+      earlier.kill();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("hands the lock to waiting callers in the order they came", async () => {
+    const root = mkdtempSync(join(tmpdir(), "local-rollup-order-"));
+    const lock = join(root, "lock");
+    const env = { LOCAL_ROLLUP_LOCK: lock, LOCAL_ROLLUP_DIR: join(root, "rollup"), LOCAL_ROLLUP_MIN_FREE_GB: "1000000", LOCAL_ROLLUP_WAIT: "60" };
+    try {
+      await hold(lock, 3);
+      // Four callers arrive 300 ms apart while the lock is held; each one
+      // stops at the free-space guard as soon as it has the lock.
+      const order: number[] = [];
+      const runs = [0, 1, 2, 3].map(
+        (n) =>
+          new Promise<{ code: number; err: string }>((resolve) =>
+            setTimeout(() => launch(env).then((result) => (order.push(n), resolve(result))), 300 * n),
+          ),
+      );
+      const results = await Promise.all(runs);
+      expect(order).toEqual([0, 1, 2, 3]);
+      for (const [n, result] of results.entries()) {
+        expect(result.code, `caller ${n}`).toBe(73);
+        expect(result.err, `caller ${n}`).toContain(`${n} waiting ahead`);
+      }
+      expect(readdirSync(`${lock}.queue`)).toEqual([]);
+      expect(existsSync(`${lock}.who`)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

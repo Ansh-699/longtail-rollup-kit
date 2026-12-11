@@ -334,6 +334,14 @@ What a product must change is in the last column.
 | `per::acl` docs | A writable account the rollup does not hold that stays unchanged makes the rollup refuse the transaction; a permission PDA is writable only in the call that creates or changes it | Nothing new: Chit (1321eee) and Broker (d5b960f) already follow it |
 | `account::require_upgrade_authority` (new), `program_data_address`, `UPGRADEABLE_LOADER_ID`; `rollup-kit-test` `Env::program_data`, `Env::set_upgrade_authority`; `rollup-kit-web` `programDataPda`, `UPGRADEABLE_LOADER_ID` | A one-time init can require the program's upgrade authority. The counter's `Init` does (it now takes `program_data` after `system_program`) | Add `program_data` to the init instruction and call the helper first; in LiteSVM set the authority before init; on the local rollup load the program as `"<id>=<so>@<authority keypair>"` and sign init with that keypair (a program loaded as `<id>=<so>` has upgrades disabled, so its init is refused) |
 
+### Changed in round 5 (11 Dec 2026)
+
+What a product must change is in the last column.
+
+| Where | What | A product |
+| --- | --- | --- |
+| `scripts/local-rollup.sh` (exit codes, lock) | The free-space guard exits **73** (it exited 1, as a failed check does); a validator or helper that does not come up exits **70** (was 1). Callers now take the lock **in the order they came**: each queues a ticket (arrival time, pid, the pid's start time) in `<lock>.queue`, only the first live ticket tries the lock, and a dead caller's ticket is dropped (flock alone let a caller wait 1,069 s behind three later ones, Buffer). The waiting line says how many wait ahead. `<lock>.who` is removed when the run ends, so it names a holder only while there is one | Treat 73 as "not enough disk to start" and 70 as "the stack did not start", like 74 and 75: not a failed check. Nothing else changes |
+
 ## How Solana is used
 
 A program built on the kit keeps three kinds of account. Mainnet-only accounts hold configuration and outcomes. Delegated accounts are created on mainnet, handed to the delegation program in the same instruction, and written in the rollup; their state returns to mainnet only when the program schedules a commit. Ephemeral accounts exist only in the rollup. Sessions let a wallet sign once on mainnet and then act in the rollup without prompts, for the actions the program names.
@@ -371,7 +379,7 @@ scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
   node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --authority "$AUTHORITY" --send
 ```
 
-`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: a second caller waits on a lock outside every repository. On 11 Dec 2026 all 19 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
+`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: other callers wait on a lock outside every repository and take it in the order they came. On 11 Dec 2026 all 19 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
 
 | Fact | Measured locally |
 | --- | --- |
