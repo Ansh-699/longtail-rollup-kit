@@ -52,6 +52,16 @@ pub const DELEGATION_PROGRAM: Address = magicblock::DELEGATION_PROGRAM_ID;
 pub const MAGIC_PROGRAM: Address = magicblock::MAGIC_PROGRAM_ID;
 pub const MAGIC_CONTEXT: Address = magicblock::MAGIC_CONTEXT_ID;
 pub const MAGIC_VAULT: Address = magicblock::EPHEMERAL_VAULT_ID;
+/// `SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2`, MagicBlock's ephemeral SPL token program.
+pub const ESPL_PROGRAM: Address = Address::new_from_array([
+    6, 128, 200, 234, 115, 202, 172, 225, 29, 240, 193, 184, 192, 229, 47, 173, 17, 234, 44, 108,
+    0, 194, 128, 125, 224, 239, 6, 229, 135, 199, 95, 71,
+]);
+/// `ACLseoPoyC3cBqoUtkbjZ4aDrkurZW86v19pXz2XQnp1`, MagicBlock's permission program.
+pub const PERMISSION_PROGRAM: Address = Address::new_from_array([
+    136, 161, 10, 196, 33, 152, 1, 214, 246, 106, 29, 60, 6, 152, 192, 102, 169, 175, 212, 217,
+    180, 252, 231, 71, 151, 141, 209, 5, 168, 212, 103, 82,
+]);
 /// The clock every `Env` starts at.
 pub const START: i64 = 1_000_000;
 
@@ -162,6 +172,20 @@ fn npm_dlp_so() -> Option<PathBuf> {
             })
         })
         .clone()
+}
+
+/// MagicBlock's ephemeral SPL token program in the validator package.
+pub const ESPL_DUMP: &str = "SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2.so";
+/// MagicBlock's permission program in the validator package.
+pub const PERMISSION_DUMP: &str = "ACLseoPoyC3cBqoUtkbjZ4aDrkurZW86v19pXz2XQnp1.so";
+
+/// Another of MagicBlock's programs: `$<var>` when it names a file, else
+/// `file` beside the delegation program in the validator package (its
+/// `bin/local-dumps`, 2.0.3 here). A build dumped from a cluster (`solana
+/// program dump <id> <file>`) is tested by naming it in the variable.
+pub fn magicblock_so(var: &str, file: &str) -> Option<PathBuf> {
+    locate_dlp(std::env::var_os(var).map(PathBuf::from), &[])
+        .or_else(|| Some(npm_dlp_so()?.with_file_name(file)).filter(|path| path.is_file()))
 }
 
 /// True when `REQUIRE_REAL_DLP` is set to anything but `0` or nothing: a
@@ -478,6 +502,32 @@ impl Env {
         self.svm
             .add_program(DELEGATION_PROGRAM, MOCK_DLP_SO)
             .expect("load the mock delegation program");
+    }
+
+    /// Loads MagicBlock's ephemeral SPL token program and the permission
+    /// program it calls, from `ESPL_SO` and `PERMISSION_SO` or the validator
+    /// package ([`magicblock_so`]). False when one is missing, which
+    /// `REQUIRE_REAL_DLP` turns into a panic.
+    pub fn load_espl_programs(&mut self) -> bool {
+        let found = [
+            (ESPL_PROGRAM, magicblock_so("ESPL_SO", ESPL_DUMP)),
+            (
+                PERMISSION_PROGRAM,
+                magicblock_so("PERMISSION_SO", PERMISSION_DUMP),
+            ),
+        ];
+        if found.iter().any(|(_, path)| path.is_none()) {
+            assert!(
+                !require_real_dlp(),
+                "REQUIRE_REAL_DLP is set and the ephemeral SPL or permission program was not \
+                 found: set ESPL_SO and PERMISSION_SO, or npm i -g {VALIDATOR_PACKAGE}"
+            );
+            return false;
+        }
+        for (id, path) in found {
+            self.add_program(id, path.expect("checked"));
+        }
+        true
     }
 
     /// Loads the mock Magic program (`mocks/magic`), so commits and
@@ -962,6 +1012,23 @@ mod tests {
             fallback.exists().then_some(fallback).or_else(npm_dlp_so)
         );
         std::env::remove_var("DLP_SO");
+    }
+
+    #[test]
+    fn magicblock_programs_are_found_by_variable_then_beside_the_delegation_program() {
+        std::env::set_var("ESPL_SO_TEST", env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            magicblock_so("ESPL_SO_TEST", ESPL_DUMP),
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        );
+        std::env::set_var("ESPL_SO_TEST", "/nowhere/espl.so");
+        let beside = npm_dlp_so().map(|dlp| dlp.with_file_name(ESPL_DUMP));
+        assert_eq!(
+            magicblock_so("ESPL_SO_TEST", ESPL_DUMP),
+            beside.filter(|p| p.is_file())
+        );
+        assert_eq!(magicblock_so("ESPL_SO_TEST", "no-such-program.so"), None);
+        std::env::remove_var("ESPL_SO_TEST");
     }
 
     /// A fresh directory under the system's temporary one.

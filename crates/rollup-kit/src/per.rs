@@ -470,6 +470,16 @@ pub mod crank {
 ///   gives them to a PDA it never creates or delegates (a custodian, as
 ///   `examples/sealed` does), which signs with its seeds.
 ///
+/// * Anyone may send `DelegateEphemeralAta` for any owner's eata, to any
+///   validator, and `CreateEphemeralAtaPermission` (flag 0) and
+///   `DelegateEphemeralAtaPermission` for it, delegated or not
+///   (`examples/sealed/tests/espl_stranger.rs`): a stranger can delegate an
+///   eata holding a balance to a validator nobody runs, after which the
+///   owner can never withdraw it, or freeze it behind a permission. So never
+///   leave a balance in an undelegated eata longer than you must: deposit
+///   and delegate in one transaction (a delegated eata cannot be delegated
+///   again), and withdraw as soon as the undelegation lands.
+///
 /// Every official builder is re-exported as it is except two that the
 /// deployed program refuses, which the kit builds itself:
 /// [`DelegateEphemeralAta`](spl::DelegateEphemeralAta) (the payer must be writable) and
