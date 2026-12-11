@@ -46,6 +46,8 @@ pub struct Client {
     sleep: Sleep,
     /// Sent with every request, after the plan's own header.
     headers: Vec<(HeaderName, HeaderValue)>,
+    /// What failures call the API: "CoinGecko" unless [`Client::named`].
+    name: String,
 }
 
 impl Client {
@@ -59,7 +61,16 @@ impl Client {
             budget,
             sleep: Arc::new(|wait| Box::pin(tokio::time::sleep(wait))),
             headers: vec![],
+            name: "CoinGecko".to_string(),
         })
+    }
+
+    /// Names the API in every failure: a client pointed at another API with
+    /// [`Plan::with_base`] (Jupiter's quotes) says so, where its errors
+    /// would otherwise read "CoinGecko quote: HTTP 400".
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
     }
 
     /// Adds a header to every request: the service token of a proxy that
@@ -122,14 +133,14 @@ impl Client {
                         .await
                         .map_err(reqwest::Error::without_url)
                         .map_err(|error| {
-                            anyhow!("CoinGecko {path}: unexpected response: {error}")
+                            self.failed(path, &format!("unexpected response: {error}"))
                         });
                 }
                 Ok(response) => {
                     let status = response.status();
                     if status.as_u16() != 429 && !status.is_server_error() {
                         // The body is dropped: an error page can echo the key.
-                        bail!("CoinGecko {path}: HTTP {}", status.as_u16());
+                        return Err(self.failed(path, &format!("HTTP {}", status.as_u16())));
                     }
                     let after = response
                         .headers()
@@ -145,7 +156,8 @@ impl Client {
                 Err(_) => "network error".to_string(),
             };
             if attempt >= RETRIES {
-                bail!("CoinGecko {path}: {failure} after {} attempts", attempt + 1);
+                let attempts = attempt + 1;
+                return Err(self.failed(path, &format!("{failure} after {attempts} attempts")));
             }
             (self.sleep)(wait).await;
         }
@@ -274,7 +286,7 @@ impl Client {
             )
             .await?;
         Candle::list_from_json(&document)
-            .map_err(|error| anyhow!("CoinGecko {path}: unexpected candles: {error}"))
+            .map_err(|error| self.failed(&path, &format!("unexpected candles: {error}")))
     }
 
     /// `/simple/price` in several currencies at once (`&["usd", "inr"]`),
@@ -297,7 +309,7 @@ impl Client {
                 ],
             )
             .await?;
-        shaped("simple/price", parse_simple_prices(&raw, vs))
+        self.shaped("simple/price", parse_simple_prices(&raw, vs))
     }
 
     /// `/onchain/networks/{network}/pools/{pool}/trades`: the pool's last
@@ -312,7 +324,7 @@ impl Client {
     ) -> Result<Vec<Trade>> {
         let path = format!("onchain/networks/{network}/pools/{pool}/trades");
         let document: Value = self.get(&path, extra).await?;
-        shaped(&path, Trade::list_from_json(&document))
+        self.shaped(&path, Trade::list_from_json(&document))
     }
 
     /// `/onchain/networks/{network}/tokens/{token}/info`: what the token
@@ -320,7 +332,7 @@ impl Client {
     pub async fn onchain_token_info(&self, network: &str, token: &str) -> Result<TokenInfo> {
         let path = format!("onchain/networks/{network}/tokens/{token}/info");
         let document: Value = self.get(&path, &[]).await?;
-        shaped(&path, TokenInfo::from_json(&document))
+        self.shaped(&path, TokenInfo::from_json(&document))
     }
 
     /// `/coins/{id}/market_chart`: price, market cap and volume history of
@@ -338,7 +350,7 @@ impl Client {
         let mut query = vec![("vs_currency", vs), ("days", days)];
         query.extend_from_slice(extra);
         let document: Value = self.get(&path, &query).await?;
-        shaped(&path, MarketChart::from_json(&document))
+        self.shaped(&path, MarketChart::from_json(&document))
     }
 
     /// `/derivatives`: one page of the derivatives tickers CoinGecko lists,
@@ -354,9 +366,16 @@ impl Client {
     }
 }
 
-/// An error of a decoder as an error of the call it decoded for.
-fn shaped<T>(path: &str, decoded: Result<T>) -> Result<T> {
-    decoded.map_err(|error| anyhow!("CoinGecko {path}: unexpected response: {error}"))
+impl Client {
+    /// `<name> <path>: <what>`.
+    fn failed(&self, path: &str, what: &str) -> anyhow::Error {
+        anyhow!("{} {path}: {what}", self.name)
+    }
+
+    /// An error of a decoder as an error of the call it decoded for.
+    fn shaped<T>(&self, path: &str, decoded: Result<T>) -> Result<T> {
+        decoded.map_err(|error| self.failed(path, &format!("unexpected response: {error}")))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -604,6 +604,32 @@ async fn every_request_names_its_client() {
 }
 
 #[tokio::test]
+async fn a_client_pointed_at_another_api_names_it_in_its_failures() {
+    let (_mock, base) = Mock::serve(vec![
+        fail(400, "bad mint"),
+        ok("not json"),
+        fail(503, ""),
+        fail(503, ""),
+        fail(503, ""),
+        fail(503, ""),
+    ])
+    .await;
+    let (client, _) = client(public(), &base);
+    let jupiter = client.named("Jupiter");
+    let quote = |client: Client| async move {
+        format!("{:#}", client.get::<Value>("quote", &[]).await.unwrap_err())
+    };
+    assert_eq!(quote(jupiter.clone()).await, "Jupiter quote: HTTP 400");
+    assert!(quote(jupiter.clone())
+        .await
+        .starts_with("Jupiter quote: unexpected response"));
+    assert_eq!(
+        quote(jupiter).await,
+        "Jupiter quote: HTTP 503 after 4 attempts"
+    );
+}
+
+#[tokio::test]
 async fn an_added_header_travels_with_every_attempt_and_never_shows_in_an_error() {
     let (mock, base) = Mock::serve(vec![
         fail(500, "token tok-secret refused"),

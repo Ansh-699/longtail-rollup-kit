@@ -13,7 +13,58 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::solana::{b58, Pubkey};
+use crate::solana::{b58, Keypair, Pubkey};
+
+/// Logs in to a private rollup's front door (MagicBlock's query filtering
+/// service): asks `<door>/auth/challenge?pubkey=<key>`, signs the challenge
+/// text with `key` and posts it to `<door>/auth/login`; returns the session
+/// token. Every read and send of that wallet then goes to
+/// `<door>/?token=<token>` ([`door_rpc`]). The same login as `login` in
+/// `scripts/lib.mjs`.
+pub async fn door_login(door: &str, key: &Keypair) -> Result<String> {
+    let door = door.trim_end_matches('/');
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let me = b58(&key.pubkey());
+    let challenge: Value = http
+        .get(format!("{door}/auth/challenge"))
+        .query(&[("pubkey", &me)])
+        .send()
+        .await
+        .context("the door's challenge")?
+        .json()
+        .await
+        .context("the door's challenge")?;
+    let text = challenge["challenge"]
+        .as_str()
+        .ok_or_else(|| anyhow!("the door sent no challenge: {challenge}"))?;
+    let signature = b58(&key.sign_message(text.as_bytes()));
+    let response = http
+        .post(format!("{door}/auth/login"))
+        .json(&json!({"pubkey": me, "challenge": text, "signature": signature}))
+        .send()
+        .await
+        .context("the door's login")?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    match body["token"].as_str() {
+        Some(token) => Ok(token.to_string()),
+        None => bail!(
+            "the door refused the login: HTTP {} {body}",
+            status.as_u16()
+        ),
+    }
+}
+
+/// The rollup as `key` sees it through a private rollup's door: an [`Rpc`]
+/// on `<door>/?token=<token>`.
+// ponytail: logs in once; a door that expires its tokens needs a new login
+// (call this again) when it starts answering 401.
+pub async fn door_rpc(door: &str, key: &Keypair) -> Result<Rpc> {
+    let token = door_login(door, key).await?;
+    Rpc::new(&format!("{}/?token={token}", door.trim_end_matches('/')))
+}
 
 #[derive(Clone)]
 pub struct Rpc {
@@ -24,6 +75,11 @@ pub struct Rpc {
 }
 
 impl Rpc {
+    /// The URL calls go to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub fn new(url: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
