@@ -811,9 +811,42 @@ fn withdraw_tokens_puts_the_owner_first() {
 }
 
 #[test]
+fn close_token_account_is_signed_by_the_custodian() {
+    let mut env = setup();
+    let [eata, recipient] = [31, 37].map(|b| Address::new_from_array([b; 32]));
+    let accounts = vec![
+        r(custodian()),
+        w(eata),
+        w(recipient),
+        r(spl::ESPL_TOKEN_PROGRAM_ID),
+    ];
+    let call = token_call(&mut env, vec![CLOSE_TOKEN_ACCOUNT], accounts.clone());
+    // Deployed: CloseEphemeralAta (10), the owner signing, then the eata
+    // and the rent's recipient (the official builder has the owner
+    // read-only and a payer signing third).
+    assert_eq!(call.data, [10]);
+    assert_eq!(
+        seen(&call),
+        [
+            (custodian(), true, false),
+            (eata, false, true),
+            (recipient, false, true),
+        ]
+    );
+    for (index, wrong) in [(0, r(book())), (3, r(SYSTEM))] {
+        let mut bad = accounts.clone();
+        bad[index] = wrong;
+        assert_err(
+            env.send_payer(env.ix(vec![CLOSE_TOKEN_ACCOUNT], bad)),
+            KitError::InvalidAccount,
+        );
+    }
+}
+
+#[test]
 fn unknown_instructions_are_refused() {
     let mut env = setup();
-    for data in [vec![], vec![12], vec![99], vec![255]] {
+    for data in [vec![], vec![13], vec![99], vec![255]] {
         let ix = env.ix(data, vec![w(book())]);
         assert_err(env.send_payer(ix), Error::InvalidInstruction);
     }

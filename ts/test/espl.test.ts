@@ -42,6 +42,18 @@ describe("ephemeral token accounts", () => {
     expect((await kit.delegateEphemeralAta({ payer: PAYER, owner: OWNER, mint: MINT })).data).toEqual(Uint8Array.of(4));
   });
 
+  it("closes an empty eata signed by its owner, the rent to the recipient", async () => {
+    expect(plain(await kit.closeEphemeralAta({ owner: OWNER, mint: MINT, recipient: PAYER }))).toEqual({
+      program: kit.EPHEMERAL_SPL_PROGRAM_ID,
+      data: [10],
+      accounts: [
+        [OWNER, true, false],
+        [await kit.eataPda(OWNER, MINT), false, true],
+        [PAYER, false, true],
+      ],
+    });
+  });
+
   it("undelegates signed by the owner, and withdraws with the owner first", async () => {
     const [eata, ata] = [await kit.eataPda(OWNER, MINT), await kit.ataPda(OWNER, MINT)];
     expect(plain(await kit.undelegateEphemeralAta({ owner: OWNER, mint: MINT })).accounts).toEqual([

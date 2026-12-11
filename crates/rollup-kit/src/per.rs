@@ -4,7 +4,7 @@
 //!
 //! Unlike [`crate::magicblock`], almost nothing here is hand-encoded: these
 //! are re-exports of the official builders plus a few helpers that say what
-//! a product means by them. The exceptions are two ephemeral token calls and
+//! a product means by them. The exceptions are three ephemeral token calls and
 //! two account sizes in [`spl`], where the official crate does not match the
 //! program MagicBlock ships; those follow what that program accepted on a
 //! local rollup.
@@ -473,15 +473,16 @@ pub mod crank {
 /// * Anyone may send `DelegateEphemeralAta` for any owner's eata, to any
 ///   validator, and `CreateEphemeralAtaPermission` (flag 0) and
 ///   `DelegateEphemeralAtaPermission` for it, delegated or not
-///   (`examples/sealed/tests/espl_stranger.rs`): a stranger can delegate an
+///   (`examples/sealed/tests/espl_deployed.rs`): a stranger can delegate an
 ///   eata holding a balance to a validator nobody runs, after which the
 ///   owner can never withdraw it, or freeze it behind a permission. So never
 ///   leave a balance in an undelegated eata longer than you must: deposit
 ///   and delegate in one transaction (a delegated eata cannot be delegated
 ///   again), and withdraw as soon as the undelegation lands.
 ///
-/// Every official builder is re-exported as it is except two that the
+/// Every official builder is re-exported as it is except three that the
 /// deployed program refuses, which the kit builds itself:
+/// [`CloseEphemeralAta`](spl::CloseEphemeralAta) (the owner signs),
 /// [`DelegateEphemeralAta`](spl::DelegateEphemeralAta) (the payer must be writable) and
 /// [`WithdrawSplTokens`](spl::WithdrawSplTokens) (the owner first, signing). The official
 /// [`EphemeralAta`](spl::EphemeralAta) and [`GlobalVault`](spl::GlobalVault) sizes (72 and 32 bytes) are not the
@@ -495,8 +496,8 @@ pub mod spl {
     };
 
     pub use super::sdk::spl::{
-        CloseEphemeralAta, CreateEphemeralAtaPermission, DelegateEphemeralAtaPermission,
-        DepositSplTokens, EphemeralSplDiscriminator, InitializeEphemeralAta, InitializeGlobalVault,
+        CreateEphemeralAtaPermission, DelegateEphemeralAtaPermission, DepositSplTokens,
+        EphemeralSplDiscriminator, InitializeEphemeralAta, InitializeGlobalVault,
         ResetEphemeralAtaPermission, UndelegateEphemeralAta, UndelegateEphemeralAtaPermission,
         ASSOCIATED_TOKEN_PROGRAM_ID, ESPL_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID,
     };
@@ -616,6 +617,41 @@ pub mod spl {
                     self.destination,
                     self.token_program,
                 ],
+                signers,
+            )
+        }
+    }
+
+    /// `CloseEphemeralAta` as the deployed program takes it: `[owner
+    /// (signer), eata (w), recipient (w)]`, data the discriminator alone.
+    /// Closes the owner's empty eata on Solana and pays its rent to
+    /// `recipient`; an eata holding a balance is refused. The official
+    /// builder (0.18.2) names the owner read-only and makes a payer sign
+    /// instead, which the program refuses (`examples/sealed/tests/espl_deployed.rs`).
+    pub struct CloseEphemeralAta<'a> {
+        pub owner: &'a AccountView,
+        pub eata: &'a AccountView,
+        pub recipient: &'a AccountView,
+    }
+
+    impl CloseEphemeralAta<'_> {
+        pub fn invoke(&self) -> ProgramResult {
+            self.invoke_signed(&[])
+        }
+
+        pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
+            let metas = [
+                InstructionAccount::readonly_signer(self.owner.address()),
+                InstructionAccount::writable(self.eata.address()),
+                InstructionAccount::writable(self.recipient.address()),
+            ];
+            invoke_signed(
+                &InstructionView {
+                    program_id: &ESPL_TOKEN_PROGRAM_ID,
+                    accounts: &metas,
+                    data: &[EphemeralSplDiscriminator::CloseEphemeralAta as u8],
+                },
+                &[self.owner, self.eata, self.recipient],
                 signers,
             )
         }

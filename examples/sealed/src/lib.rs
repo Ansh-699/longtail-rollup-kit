@@ -13,9 +13,10 @@
 //!   other caller. `Cancel` ends the crank and takes its rent back.
 //! * `Draw` asks the VRF program for randomness; `OnDraw` takes the callback
 //!   and refuses any other caller.
-//! * `OpenTokenAccount`, `DelegateTokenAccount`, `ReleaseTokenAccount` and
-//!   `WithdrawTokens` take a token balance owned by the program into the
-//!   rollup and back, through each of the kit's ephemeral token calls. The
+//! * `OpenTokenAccount`, `DelegateTokenAccount`, `ReleaseTokenAccount`,
+//!   `WithdrawTokens` and `CloseTokenAccount` take a token balance owned by
+//!   the program into the rollup and back, through each of the kit's
+//!   ephemeral token calls. The
 //!   owner is the custodian, a PDA (`"custody"`) that is never created or
 //!   delegated: an owner the rollup holds as delegated, such as the book,
 //!   cannot undelegate its token account.
@@ -52,6 +53,7 @@ pub mod opcode {
     pub const RELEASE_TOKEN_ACCOUNT: u8 = 9;
     pub const WITHDRAW_TOKENS: u8 = 10;
     pub const CANCEL: u8 = 11;
+    pub const CLOSE_TOKEN_ACCOUNT: u8 = 12;
 }
 
 #[repr(u32)]
@@ -140,6 +142,7 @@ pub fn process_instruction(
         RELEASE_TOKEN_ACCOUNT => release_token_account(program_id, accounts),
         WITHDRAW_TOKENS => withdraw_tokens(program_id, accounts, data),
         CANCEL => cancel(program_id, accounts),
+        CLOSE_TOKEN_ACCOUNT => close_token_account(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
@@ -546,6 +549,24 @@ fn withdraw_tokens(
         destination,
         token_program,
         amount,
+    }
+    .invoke_signed(&[Signer::from(&custody)])
+}
+
+/// 12 `CloseTokenAccount` (mainnet; anyone): `[custodian, eata (w),
+/// recipient (w), espl_program]`. Closes the custodian's empty ephemeral
+/// token account, the custodian signing, its rent to `recipient`.
+fn close_token_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [custodian, eata, recipient, espl_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let bump = [custodian_bump(program_id, custodian)?];
+    check_espl(espl_program)?;
+    let custody = seeds!(CUSTODY_SEED, &bump);
+    spl::CloseEphemeralAta {
+        owner: custodian,
+        eata,
+        recipient,
     }
     .invoke_signed(&[Signer::from(&custody)])
 }

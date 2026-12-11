@@ -10,9 +10,10 @@
  *
  * Each builder is what the program in `@magicblock-labs/ephemeral-validator`
  * 2.0.3 accepted on a local private rollup (`scripts/spike-espl.mjs`), and
- * the same accounts and bytes as `rollup_kit::per::spl` makes by CPI. Two
+ * the same accounts and bytes as `rollup_kit::per::spl` makes by CPI. Three
  * differ from the official Rust crate, which the program refused: the
- * delegation's payer is writable, and the withdrawal's owner comes first.
+ * delegation's payer is writable, the withdrawal's owner comes first, and
+ * the owner signs a close.
  */
 import { getAddressDecoder, type Address, type Instruction, type ReadonlyUint8Array } from "@solana/kit";
 
@@ -45,6 +46,7 @@ export const Espl = {
   WITHDRAW_SPL_TOKENS: 3,
   DELEGATE_EPHEMERAL_ATA: 4,
   UNDELEGATE_EPHEMERAL_ATA: 5,
+  CLOSE_EPHEMERAL_ATA: 10,
 } as const;
 
 /** An eata as deployed: `owner [32], mint [32], amount u64`, its bump at byte 72, padding. Not the official crate's 72. */
@@ -135,4 +137,9 @@ export async function withdrawSplTokens(a: { owner: Address; mint: Address; amou
     w(a.destination ?? (await ataPda(a.owner, a.mint))),
     r(TOKEN_PROGRAM_ID),
   ]);
+}
+
+/** On Solana: closes `owner`'s empty eata, its rent to `recipient`. The owner signs; an eata holding a balance is refused. */
+export async function closeEphemeralAta(a: { owner: Address; mint: Address; recipient: Address }): Promise<Instruction> {
+  return instruction(EPHEMERAL_SPL_PROGRAM_ID, new Data(Espl.CLOSE_EPHEMERAL_ATA), [rs(a.owner), w(await eataPda(a.owner, a.mint)), w(a.recipient)]);
 }

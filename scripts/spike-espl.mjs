@@ -5,7 +5,8 @@
 // * a wallet (Alice), through rollup-kit-web's builders;
 // * the custodian of `examples/sealed`, a PDA that is never created or
 //   delegated, through rollup_kit::per::spl by CPI (OpenTokenAccount,
-//   DelegateTokenAccount, ReleaseTokenAccount, WithdrawTokens).
+//   DelegateTokenAccount, ReleaseTokenAccount, WithdrawTokens,
+//   CloseTokenAccount).
 //
 // Every step is checked on Solana and in the rollup. Local only: fresh keys
 // and local airdrops.
@@ -15,6 +16,7 @@
 import { address, generateKeyPairSigner, getProgramDerivedAddress, lamports } from "@solana/kit";
 import {
   addressBytes,
+  closeEphemeralAta,
   Data,
   decodeEata,
   decodeGlobalVault,
@@ -45,7 +47,7 @@ import {
 } from "../dist/index.js";
 import { accountBytes, banner, createMint, createTokenAccount, login, mintTo, options, rpcFor, send } from "./lib.mjs";
 
-const OP = { OPEN_TOKEN_ACCOUNT: 7, DELEGATE_TOKEN_ACCOUNT: 8, RELEASE_TOKEN_ACCOUNT: 9, WITHDRAW_TOKENS: 10 };
+const OP = { OPEN_TOKEN_ACCOUNT: 7, DELEGATE_TOKEN_ACCOUNT: 8, RELEASE_TOKEN_ACCOUNT: 9, WITHDRAW_TOKENS: 10, CLOSE_TOKEN_ACCOUNT: 12 };
 
 const o = options({ program: process.env.SEALED_PROGRAM_ID, door: "http://127.0.0.1:6699" });
 o.l1 = o.get("l1") ?? "http://127.0.0.1:8899";
@@ -211,6 +213,22 @@ await send(o, l1, "L1 WithdrawTokens 320 (the custodian signs by CPI)", [
 const [aliceEnd, custodianEnd, vaultEnd] = [await balance(l1, aliceAta), await balance(l1, custodianAta), await balance(l1, vaultToken)];
 check("Alice holds 680, the custodian's account 320, the vault 0: all 1,000 accounted for", aliceEnd === 680_000_000n && custodianEnd === 320_000_000n && vaultEnd === 0n, `${aliceEnd}, ${custodianEnd}, ${vaultEnd}`);
 check("both eatas are empty", (await eataOn(l1, aliceEata))?.amount === 0n && (await eataOn(l1, custodianEata))?.amount === 0n);
+
+// 8. Closing them, the owner signing (the official Rust builder makes a
+// payer sign instead): Alice's through the TypeScript builder, the
+// custodian's by CPI. Their rent goes to an address that held nothing.
+const rentOf = async (account) => (await accountBytes(l1, account))?.lamports ?? 0n;
+const rent = (await rentOf(aliceEata)) + (await rentOf(custodianEata));
+const sink = (await generateKeyPairSigner()).address;
+await send(o, l1, "L1 CloseEphemeralAta (Alice's, empty)", [await closeEphemeralAta({ owner: alice.address, mint, recipient: sink })], alice);
+await send(o, l1, "L1 CloseTokenAccount (the custodian's, by CPI)", [
+  instruction(program, new Data(OP.CLOSE_TOKEN_ACCOUNT), [r(custodian), w(custodianEata), w(sink), r(EPHEMERAL_SPL_PROGRAM_ID)]),
+], admin);
+check(
+  "both eatas are closed and their rent paid to the recipient the owners named",
+  (await accountBytes(l1, aliceEata)) === null && (await accountBytes(l1, custodianEata)) === null && (await rentOf(sink)) === rent,
+  `${await rentOf(sink)} lamports`,
+);
 
 const failed = results.filter((x) => !x.pass);
 console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);

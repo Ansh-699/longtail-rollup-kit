@@ -1,7 +1,8 @@
 #![cfg(feature = "runtime-tests")]
-//! What a stranger may do to another owner's ephemeral token account (eata)
-//! in the ephemeral SPL program MagicBlock ships: LiteSVM with the real
-//! ephemeral SPL, delegation and permission programs, their Solana side.
+//! MagicBlock's ephemeral SPL program as it ships, in LiteSVM with the real
+//! ephemeral SPL, delegation and permission programs, their Solana side:
+//! what a stranger may do to another owner's ephemeral token account
+//! (eata), and the layout of `CloseEphemeralAta` it takes.
 //! The binaries come from `ESPL_SO`, `DLP_SO` and `PERMISSION_SO`, else from
 //! the validator package (`@magicblock-labs/ephemeral-validator` 2.0.3 here,
 //! whose eSPL program is the one Broker dumped from devnet). Re-run it
@@ -9,18 +10,18 @@
 //!
 //! ```text
 //! ESPL_SO=<espl.so> DLP_SO=<dlp.so> PERMISSION_SO=<acl.so> REQUIRE_REAL_DLP=1 \
-//!   cargo test -p sealed --features runtime-tests --test espl_stranger
+//!   cargo test -p sealed --features runtime-tests --test espl_deployed
 //! ```
 //!
-//! Each test asserts that the stranger SUCCEEDS: that is what the README's
-//! eSPL rules are written for. A build that refuses the stranger fails
-//! them, and the rules can then be relaxed. LiteSVM has none of a
+//! Each stranger test asserts that the stranger SUCCEEDS: that is what the
+//! README's eSPL rules are written for. A build that refuses the stranger
+//! fails them, and the rules can then be relaxed. LiteSVM has none of a
 //! cluster's configuration accounts, so a live setting could still refuse
 //! what passes here.
 
 use rollup_kit::per::{acl, spl};
 use rollup_kit_test::*;
-use sealed::ID;
+use sealed::{opcode::CLOSE_TOKEN_ACCOUNT, CUSTODY_SEED, ID};
 
 /// A validator nobody runs.
 const NOBODY: [u8; 32] = [0xAB; 32];
@@ -276,4 +277,55 @@ fn a_stranger_puts_a_permission_on_anyones_eata() {
     env.send(open(&o, &o), &[&owner]).expect("an eata");
     env.send(permit(&o, &o, 1), &[&owner])
         .expect("the owner's own permission, flag 1");
+}
+
+/// `CloseEphemeralAta` (10) as the kit builds it (`per::spl`): `[owner
+/// (s), eata (w), recipient (w)]`.
+fn close(owner: &Address, recipient: &Address) -> Instruction {
+    espl(vec![10], vec![rs(*owner), w(eata(owner)), w(*recipient)])
+}
+
+/// The deployed program closes an empty eata its owner signs for, the rent
+/// to whoever the owner names, and refuses one holding a balance and the
+/// official builder's layout (the owner read-only, a payer signing third).
+/// The custodian of `examples/sealed` closes its own through the kit's
+/// builder by CPI.
+#[test]
+fn close_ephemeral_ata_takes_the_owner_signing_and_an_empty_eata() {
+    let Some(mut env) = world() else { return };
+    let alice = holder(&mut env);
+    let payer = env.funded(Keypair::new());
+    let (a, p) = (alice.pubkey(), payer.pubkey());
+    env.send(open(&p, &a), &[&payer])
+        .expect("an eata for alice");
+    let rent = env.lamports(&eata(&a));
+    env.send(deposit(&env, &a, 10 * UNIT), &[&alice])
+        .expect("alice deposits");
+    assert!(
+        env.send(close(&a, &p), &[&alice]).is_err(),
+        "an eata holding a balance stays"
+    );
+    env.send(withdraw(&env, &a, 10 * UNIT), &[&alice])
+        .expect("alice takes it out");
+    let official = espl(vec![10], vec![r(a), w(eata(&a)), ws(p)]);
+    assert!(
+        env.send(official, &[&payer]).is_err(),
+        "the official builder's layout"
+    );
+    let before = env.lamports(&p);
+    env.send(close(&a, &p), &[&alice])
+        .expect("alice closes her empty eata, the rent to the payer");
+    assert!(!env.exists(&eata(&a)));
+    assert_eq!(env.lamports(&p), before + rent);
+
+    // The custodian, a PDA of the program, by CPI.
+    let custodian = Address::find_program_address(&[CUSTODY_SEED], &ID).0;
+    env.send(open(&p, &custodian), &[&payer])
+        .expect("an eata for the custodian");
+    let accounts = vec![r(custodian), w(eata(&custodian)), w(p), r(ESPL_PROGRAM)];
+    let before = env.lamports(&p);
+    env.send_payer(env.ix(vec![CLOSE_TOKEN_ACCOUNT], accounts))
+        .expect("CloseTokenAccount");
+    assert!(!env.exists(&eata(&custodian)));
+    assert_eq!(env.lamports(&p), before + rent);
 }
