@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildTransaction, execute, KIT_ERRORS, programError, sendSigned, TxFailure } from "../src/index.js";
+import { getBase58Decoder, getCompiledTransactionMessageDecoder, getTransactionDecoder } from "@solana/kit";
+
+import { buildTransaction, confirmSignature, execute, KIT_ERRORS, METHOD_NOT_FOUND, programError, sendSigned, sendWithWallet, TxFailure, type SendingWallet } from "../src/index.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -92,6 +94,59 @@ describe("execute", () => {
     const late = sendSigned(never.rpc, bytes, { timeoutMs: 1_000 }).catch((e) => e);
     await vi.advanceTimersByTimeAsync(1_500);
     expect((await late).message).toBe("The transaction was not confirmed within 1 seconds.");
+  });
+
+  it("waits for a signature someone else sent, and explains its failure", async () => {
+    vi.useFakeTimers();
+    const later = fakeRpc((poll) => (poll > 3 ? { err: null, confirmationStatus: "confirmed" } : null));
+    const done = confirmSignature(later.rpc, "theirs", { pollMs: 100 });
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toMatchObject({ signature: "theirs" });
+    expect(later.sent).toHaveLength(0);
+
+    const explain = (failure: unknown) => programError(failure, KIT_ERRORS)?.message ?? null;
+    const failed = fakeRpc(() => ({ err: "opaque" }), ["Program log: custom program error: 0x6b0a"]);
+    const failure = await confirmSignature(failed.rpc, "theirs", { explain }).catch((e) => e);
+    expect([failure.message, failure.signature]).toEqual([KIT_ERRORS[0x6b0a].message, "theirs"]);
+
+    const never = fakeRpc(() => null);
+    const late = confirmSignature(never.rpc, "theirs", { timeoutMs: 1_000 }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await late).message).toBe("The transaction was sent, but it was not confirmed within 1 seconds.");
+  });
+
+  it("has a sending wallet sign and send, from the blockhash's slot, then waits for it", async () => {
+    const { rpc, sent } = fakeRpc(() => ({ err: null, confirmationStatus: "confirmed" }));
+    const withContext = { ...(rpc as object), getLatestBlockhash: () => ({ send: async () => ({ context: { slot: 4_242n }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }) } as never;
+    const asked: { payer: string; minContextSlot: bigint; chain: string }[] = [];
+    const signature = new Uint8Array(64).fill(9);
+    const phone: SendingWallet = {
+      address: WALLET,
+      signAndSendTransaction: async (bytes, options) => {
+        const message = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(bytes).messageBytes);
+        asked.push({ payer: message.staticAccounts[0], ...options });
+        return signature;
+      },
+    };
+    const done = await sendWithWallet(withContext, phone, [], { chain: "solana:mainnet" });
+    expect(done.signature).toBe(getBase58Decoder().decode(signature));
+    expect(asked).toEqual([{ payer: WALLET, minContextSlot: 4_242n, chain: "solana:mainnet" }]);
+    expect(sent).toHaveLength(0);
+    // A base58 signature as it is.
+    const named = await sendWithWallet(rpc, { address: WALLET, signAndSendTransaction: async () => "sig58" }, []);
+    expect(named.signature).toBe("sig58");
+  });
+
+  it("signs only, through the wallet given for it, when the wallet has no sign-and-send", async () => {
+    const { rpc, sent } = fakeRpc(() => ({ err: null, confirmationStatus: "confirmed" }));
+    const old: SendingWallet = { address: WALLET, signAndSendTransaction: async () => Promise.reject(Object.assign(new Error("method not found"), { code: METHOD_NOT_FOUND })) };
+    const done = await sendWithWallet(rpc, old, [], { signOnly: wallet });
+    expect(done.signature).toBe("signature");
+    expect(sent).toHaveLength(1);
+    await expect(sendWithWallet(rpc, old, [])).rejects.toThrow("method not found");
+    const refusing: SendingWallet = { address: WALLET, signAndSendTransaction: async () => Promise.reject(Object.assign(new Error("declined"), { code: -1 })) };
+    await expect(sendWithWallet(rpc, refusing, [], { signOnly: wallet })).rejects.toThrow("declined");
+    expect(sent).toHaveLength(1);
   });
 
   it("does not ask a wallet that is not ready", async () => {

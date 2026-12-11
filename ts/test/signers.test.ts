@@ -6,6 +6,8 @@ import {
   buildTransaction,
   createSession,
   keyPairSigner,
+  METHOD_NOT_FOUND,
+  mobileWalletSender,
   mobileWalletSigner,
   noSigner,
   privySigner,
@@ -100,6 +102,26 @@ describe("signer adapters", () => {
     await wallet.signTransaction(Uint8Array.of(1));
     expect(calls[2]).toEqual(["authorize", { identity: { name: "Chit" }, chain: "solana:devnet", auth_token: "token-2" }]);
     expect(tokens).toEqual(["token-2", "token-2"]);
+  });
+
+  it("Mobile Wallet Adapter: signs and sends from the slot given, the signature back as bytes", async () => {
+    const calls: unknown[] = [];
+    const phone: MobileWallet = {
+      authorize: async (input) => (calls.push(["authorize", input]), { auth_token: "token-3", accounts: [{ address: "ignored" }] }),
+      signTransactions: async () => Promise.reject(new Error("sign-only refused")),
+      signAndSendTransactions: async (input) => (calls.push(["send", input]), { signatures: [btoa(String.fromCharCode(...new Array(64).fill(4)))] }),
+    };
+    const sender = mobileWalletSender({ transact: (callback) => callback(phone), address: W, identity: { name: "Chit" } });
+    expect(sender.address).toBe(W);
+    const signature = await sender.signAndSendTransaction(Uint8Array.of(1, 2, 3), { minContextSlot: 77n, chain: "solana:mainnet" });
+    expect(signature).toEqual(new Uint8Array(64).fill(4));
+    expect(calls).toEqual([
+      ["authorize", { identity: { name: "Chit" }, chain: "solana:mainnet", auth_token: undefined }],
+      ["send", { payloads: [btoa(String.fromCharCode(1, 2, 3))], options: { min_context_slot: 77 } }],
+    ]);
+    // A wallet without the method answers as the protocol's "method not found".
+    const old = mobileWalletSender({ transact: (callback) => callback({ ...phone, signAndSendTransactions: undefined }), address: W, identity: {} });
+    await expect(old.signAndSendTransaction(Uint8Array.of(1), { minContextSlot: 1n, chain: "solana:devnet" })).rejects.toMatchObject({ code: METHOD_NOT_FOUND });
   });
 });
 

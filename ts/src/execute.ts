@@ -4,6 +4,7 @@ import {
   appendTransactionMessageInstructions,
   compileTransaction,
   createTransactionMessage,
+  getBase58Decoder,
   getTransactionEncoder,
   pipe,
   setTransactionMessageFeePayer,
@@ -57,14 +58,19 @@ const json = (value: unknown) => JSON.stringify(value, (_, v) => (typeof v === "
 
 /** The unsigned wire transaction (version 0) the wallet is asked to sign. */
 export async function buildTransaction(rpc: KitRpc, feePayer: string, instructions: readonly Instruction[]): Promise<Uint8Array> {
-  const { value: blockhash } = await rpc.getLatestBlockhash().send();
+  return (await build(rpc, feePayer, instructions)).bytes;
+}
+
+/** The unsigned transaction and the slot its blockhash was read at. */
+async function build(rpc: KitRpc, feePayer: string, instructions: readonly Instruction[]) {
+  const { context, value: blockhash } = await rpc.getLatestBlockhash().send();
   const message = pipe(
     createTransactionMessage({ version: 0 }),
     (m) => setTransactionMessageFeePayer(address(feePayer), m),
     (m) => setTransactionMessageLifetimeUsingBlockhash(blockhash, m),
     (m) => appendTransactionMessageInstructions(instructions, m),
   );
-  return new Uint8Array(getTransactionEncoder().encode(compileTransaction(message)));
+  return { bytes: new Uint8Array(getTransactionEncoder().encode(compileTransaction(message))), slot: context?.slot ?? 0n };
 }
 
 async function failureOf(rpc: KitRpc, signature: string, err: unknown, explain: ExecuteOptions["explain"]): Promise<string> {
@@ -120,4 +126,69 @@ export async function sendSigned(rpc: KitRpc, signed: Uint8Array, options: Omit<
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
   throw new TxFailure(`The transaction was not confirmed within ${Math.round(timeoutMs / 1000)} seconds.`, signature);
+}
+
+/**
+ * A wallet that signs and sends a transaction itself: Mobile Wallet
+ * Adapter 2.0 makes sign-and-send the method every wallet must offer and
+ * signing alone optional (`mobileWalletSender`).
+ */
+export interface SendingWallet {
+  /** `null` until the wallet is ready. */
+  address: string | null;
+  /** Signs and sends `bytes`, no earlier than `minContextSlot`; resolves to the signature, base58 or its 64 bytes. */
+  signAndSendTransaction(bytes: Uint8Array, options: { minContextSlot: bigint; chain: SolanaChain }): Promise<string | Uint8Array>;
+}
+
+/** JSON-RPC's "method not found": what a wallet without sign-and-send answers (Mobile Wallet Adapter 1.x allowed that). */
+export const METHOD_NOT_FOUND = -32601;
+
+/**
+ * `execute` for a wallet that sends: builds the transaction, has `wallet`
+ * sign and send it, and waits until the cluster confirms it. A wallet that
+ * answers it has no such method (`METHOD_NOT_FOUND`) signs only, through
+ * `signOnly` when given, and `execute` sends.
+ */
+export async function sendWithWallet(
+  rpc: KitRpc,
+  wallet: SendingWallet,
+  instructions: readonly Instruction[],
+  options: ExecuteOptions & { signOnly?: SigningWallet } = {},
+): Promise<Executed> {
+  if (!wallet.address) throw new TxFailure("The wallet is not ready to sign yet.");
+  const { bytes, slot } = await build(rpc, wallet.address, instructions);
+  const started = performance.now();
+  let sent: string | Uint8Array;
+  try {
+    sent = await wallet.signAndSendTransaction(bytes, { minContextSlot: slot, chain: options.chain ?? "solana:devnet" });
+  } catch (error) {
+    if (!options.signOnly || (error as { code?: unknown } | null)?.code !== METHOD_NOT_FOUND) throw error;
+    return execute(rpc, options.signOnly, instructions, options);
+  }
+  const signature = typeof sent === "string" ? sent : getBase58Decoder().decode(sent);
+  return confirmSignature(rpc, signature, { ...options, started });
+}
+
+/**
+ * Waits until the cluster confirms `signature`, a transaction this client
+ * did not send itself (a wallet's sign-and-send, a relay), and explains a
+ * failure as `execute` does. `started` (a `performance.now()` reading) is
+ * when it was sent; `ms` counts from there.
+ */
+export async function confirmSignature(
+  rpc: KitRpc,
+  signature: string,
+  options: Omit<ExecuteOptions, "chain" | "resendEvery"> & { started?: number } = {},
+): Promise<Executed> {
+  const { pollMs = 250, timeoutMs = 60_000, started = performance.now() } = options;
+  for (let i = 0; i < Math.ceil(timeoutMs / pollMs); i++) {
+    const { value } = await rpc.getSignatureStatuses([signature as never]).send();
+    const status = value[0];
+    if (status?.err) throw new TxFailure(await failureOf(rpc, signature, status.err, options.explain), signature);
+    if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
+      return { signature, ms: Math.round(performance.now() - started) };
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  throw new TxFailure(`The transaction was sent, but it was not confirmed within ${Math.round(timeoutMs / 1000)} seconds.`, signature);
 }

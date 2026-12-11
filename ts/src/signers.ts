@@ -4,7 +4,7 @@
  * structurally, so this package depends on none of them.
  */
 import { getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, type KeyPairSigner } from "@solana/kit";
-import type { SigningWallet, SolanaChain } from "./execute.js";
+import type { SendingWallet, SigningWallet, SolanaChain } from "./execute.js";
 
 /** A wallet that cannot sign: before sign-in, or with no wallet selected. */
 export const noSigner: SigningWallet = {
@@ -77,6 +77,8 @@ export function walletStandardSigner<A extends StandardAccount>(wallet: Standard
 export interface MobileWallet {
   authorize(input: { identity: { name?: string; uri?: string; icon?: string }; chain?: string; auth_token?: string }): Promise<{ auth_token: string; accounts: readonly { address: string }[] }>;
   signTransactions(input: { payloads: string[] }): Promise<{ signed_payloads: string[] }>;
+  /** Required of every wallet since Mobile Wallet Adapter 2.0; signatures come back base64. */
+  signAndSendTransactions?(input: { payloads: string[]; options?: { min_context_slot?: number } }): Promise<{ signatures: string[] }>;
 }
 export type MobileTransact = <T>(callback: (wallet: MobileWallet) => Promise<T>) => Promise<T>;
 
@@ -94,23 +96,54 @@ export interface MobileWalletOptions {
 const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
+/** One wallet session: authorize (silently, when the token is still good), then `act`. */
+function mobileSession(options: MobileWalletOptions) {
+  let authToken = options.authToken;
+  return <T>(chain: string, act: (wallet: MobileWallet) => Promise<T>) =>
+    options.transact(async (wallet) => {
+      const authorized = await wallet.authorize({ identity: options.identity, chain, auth_token: authToken });
+      authToken = authorized.auth_token;
+      options.onAuthToken?.(authorized.auth_token);
+      return act(wallet);
+    });
+}
+
 /**
  * A phone wallet over Mobile Wallet Adapter (Seeker, Saga, any Android
- * wallet). Each signature opens one wallet session: authorize (silently,
- * when the token is still good), then sign. Not exercised on a device yet.
+ * wallet) that signs only. Each signature opens one wallet session:
+ * authorize (silently, when the token is still good), then sign. Signing
+ * alone is optional for a Mobile Wallet Adapter 2.0 wallet: prefer
+ * `mobileWalletSender`. Not exercised on a device yet.
  */
 export function mobileWalletSigner(options: MobileWalletOptions): SigningWallet {
-  let authToken = options.authToken;
+  const session = mobileSession(options);
   return {
     address: options.address,
     signTransaction: (transaction, chain = "solana:devnet") =>
-      options.transact(async (wallet) => {
-        const authorized = await wallet.authorize({ identity: options.identity, chain, auth_token: authToken });
-        authToken = authorized.auth_token;
-        options.onAuthToken?.(authorized.auth_token);
+      session(chain, async (wallet) => {
         const { signed_payloads } = await wallet.signTransactions({ payloads: [toBase64(transaction)] });
         if (!signed_payloads[0]) throw new Error("The wallet returned no signed transaction");
         return fromBase64(signed_payloads[0]);
+      }),
+  };
+}
+
+/**
+ * A phone wallet over Mobile Wallet Adapter that signs and sends, the
+ * method every 2.0 wallet offers (the Seeker's may refuse sign-only): for
+ * `sendWithWallet`. A wallet without it answers `METHOD_NOT_FOUND`. Not
+ * exercised on a device yet.
+ */
+export function mobileWalletSender(options: MobileWalletOptions): SendingWallet {
+  const session = mobileSession(options);
+  return {
+    address: options.address,
+    signAndSendTransaction: (transaction, { minContextSlot, chain }) =>
+      session(chain, async (wallet) => {
+        if (!wallet.signAndSendTransactions) throw Object.assign(new Error("The wallet has no sign-and-send"), { code: -32601 });
+        const { signatures } = await wallet.signAndSendTransactions({ payloads: [toBase64(transaction)], options: { min_context_slot: Number(minContextSlot) } });
+        if (!signatures[0]) throw new Error("The wallet returned no signature");
+        return fromBase64(signatures[0]);
       }),
   };
 }
