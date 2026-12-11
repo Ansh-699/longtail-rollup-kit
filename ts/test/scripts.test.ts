@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { attach, banner, createMint, createTokenAccount, customCode, mintTo, options, send } from "../../scripts/lib.mjs";
+import { attach, banner, createMint, createTokenAccount, customCode, fetchTx, mintTo, options, send } from "../../scripts/lib.mjs";
 import { ATA_PROGRAM_ID, ataPda, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/index.js";
 
 const PROGRAM = address("8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX");
@@ -153,6 +153,30 @@ describe("script helpers", () => {
     expect(customCode("Program X failed: custom program error: 0x6b04")).toBe(0x6b04);
     expect(customCode({ InstructionError: [0, "InvalidSeeds"] })).toBeNull();
     expect(customCode(null)).toBeNull();
+  });
+
+  it("reads a version 1 transaction, and asks an RPC that refuses that for 0", async () => {
+    // What an RPC answers for a version 1 transaction, as MagicBlock's committor sends.
+    const asked: number[] = [];
+    const v1 = (accepts: number[]) => ({
+      getTransaction: (_: string, config: { maxSupportedTransactionVersion: number }) => ({
+        send: async () => {
+          asked.push(config.maxSupportedTransactionVersion);
+          if (!accepts.includes(config.maxSupportedTransactionVersion)) throw new Error("Transaction version (1) is not supported by the requesting client");
+          return { meta: { fee: 5_000n, logMessages: ["Program log: the action"] } };
+        },
+      }),
+    });
+    expect((await fetchTx(v1([1]) as never, "sig"))?.meta?.logMessages).toEqual(["Program log: the action"]);
+    expect(asked).toEqual([1]);
+    // An RPC that knows only version 0 still answers for a version 0 transaction.
+    asked.length = 0;
+    expect((await fetchTx(v1([0]) as never, "sig"))?.meta?.fee).toBe(5_000n);
+    expect(asked).toEqual([1, 0]);
+    // Refused both ways: nothing, at once.
+    asked.length = 0;
+    expect(await fetchTx(v1([]) as never, "sig")).toBeNull();
+    expect(asked).toEqual([1, 0]);
   });
 
   it("in a dry run the token helpers print and send nothing", async () => {

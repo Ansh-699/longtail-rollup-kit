@@ -53,6 +53,9 @@ export declare function send(
   logsFrom?: Rpc<SolanaRpcApi> | null,
 ): Promise<Sent | null>;
 
+/** A transaction as `rpc` returns it (versions up to 1, else 0), waiting up to 2 s for it to show; null if it does not. */
+export declare function fetchTx(rpc: Rpc<SolanaRpcApi>, signature: string): Promise<{ meta?: { fee?: bigint; logMessages?: readonly string[] | null } | null } | null>;
+
 /** The custom program error code of a failure (a thrown `SendError`, a transaction error or text), or null. */
 export declare function customCode(failure: unknown): number | null;
 

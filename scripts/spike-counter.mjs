@@ -43,7 +43,7 @@ import {
   w,
   ws,
 } from "../dist/index.js";
-import { accountBytes, banner, loadSigner, options, rpcFor, send } from "./lib.mjs";
+import { accountBytes, banner, fetchTx, loadSigner, options, rpcFor, send } from "./lib.mjs";
 
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, CHECKPOINT: 7, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
@@ -247,6 +247,15 @@ if (recorded.timedOut) {
   check("manual Record after a dropped action works", (await readTally())?.recorded === 3n);
 }
 check("the action ran exactly once", (await readTally())?.records === 1n, `records = ${(await readTally())?.records}`);
+// The commit and its action reach Solana in the committor's own
+// transactions, which are version 1: `fetchTx` must still read them.
+const committed_on_l1 = (await l1.getSignaturesForAddress(tally, { limit: 5 }).send()).filter((entry) => !entry.err);
+const committorTx = committed_on_l1.length ? await fetchTx(l1, committed_on_l1[0].signature) : null;
+check("the committor's transaction on Solana can be read", committorTx?.meta, `version ${committorTx?.version}, ${committorTx?.meta?.logMessages?.length ?? 0} log lines`);
+const asV0 = committed_on_l1.length
+  ? await l1.getTransaction(committed_on_l1[0].signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send().then(() => "returned", (error) => String(error.message).split("\n")[0])
+  : "no transaction";
+console.log(`      asked for version 0 only, the RPC answers: ${asV0}`);
 console.log(`      commit cost the sponsor ${sponsorBeforeCommit - (await lamportsOf(er, sponsor))} lamports in the rollup`);
 
 // 8. Commit and undelegate, then close on L1.

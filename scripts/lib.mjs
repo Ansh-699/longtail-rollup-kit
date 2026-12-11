@@ -135,14 +135,22 @@ export async function send(o, rpc, label, instructions, payer, extra = [], log =
   throw Object.assign(new Error(`${label}: not confirmed after 30 s (${signature})`), { signature, err: null, code: null, logs: [] });
 }
 
-async function fetchTx(rpc, signature) {
+/**
+ * A transaction as `rpc` returns it, waiting up to 2 s for it to show.
+ * Asks for version 1 transactions too: MagicBlock's committor sends them
+ * on Solana, and an RPC asked for 0 refuses them ("Transaction version (1)
+ * is not supported"). An RPC that will not take 1 is asked for 0.
+ */
+export async function fetchTx(rpc, signature) {
+  const ask = (version) => rpc.getTransaction(signature, { encoding: "json", maxSupportedTransactionVersion: version, commitment: "confirmed" }).send();
   for (let i = 0; i < 20; i++) {
+    let tx;
     try {
-      const tx = await rpc.getTransaction(signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send();
-      if (tx) return tx;
+      tx = await ask(1).catch(() => ask(0));
     } catch {
       return null;
     }
+    if (tx) return tx;
     await new Promise((r) => setTimeout(r, 100));
   }
   return null;
