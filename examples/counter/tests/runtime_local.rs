@@ -533,15 +533,85 @@ fn only_the_owner_closes_a_counter() {
 #[test]
 fn the_board_is_created_once_and_closed_by_the_admin() {
     let (mut world, alice) = setup();
+    assert_eq!(world.board_nonce(), NONCE);
+    // One board at a time, whatever the nonce.
     assert_err(world.init_board(), KitError::AlreadyInitialized);
+    assert_err(world.init_board_at([5; 8]), KitError::AlreadyInitialized);
     assert_err(world.close_board_as(&alice), Error::Unauthorized);
     let admin = world.env.payer.insecure_clone();
     world.close_board_as(&admin).unwrap();
     assert!(!world.env.exists(&board()));
+    assert_eq!(world.board_nonce(), [0; 8], "the sponsor forgets the nonce");
     // With no board there is no reference, so no bump.
     assert!(world.bump(&alice, &alice.pubkey(), 1, None).is_err());
+    // All zeros would read as "no board": refused.
+    assert_err(world.init_board_at([0; 8]), KitError::InvalidValue);
+    world.init_board_at([5; 8]).unwrap();
+    assert_eq!(world.board_nonce(), [5; 8]);
+    assert_eq!(
+        world.env.get::<Board>(&board_at(&[5; 8])).slot,
+        Slot::default()
+    );
+}
+
+#[test]
+fn the_board_is_at_the_nonce_the_call_names() {
+    let mut world = World::new();
+    world.init(LOCAL).unwrap();
+    // The board account must be the one the data's nonce gives.
+    let accounts = vec![
+        ws(world.admin()),
+        r(config()),
+        w(sponsor()),
+        w(board_at(&[5; 8])),
+        r(SYSTEM),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+    ];
+    let mut data = vec![INIT_BOARD];
+    data.extend_from_slice(&NONCE);
+    let wrong = world.env.ix(data, accounts);
+    assert_err(world.env.send_payer(wrong), KitError::InvalidAccount);
+    // A short nonce is malformed data.
+    let accounts = vec![
+        ws(world.admin()),
+        r(config()),
+        w(sponsor()),
+        w(board()),
+        r(SYSTEM),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+    ];
+    let short = world.env.ix(vec![INIT_BOARD, 9, 9, 9], accounts);
+    assert_err(world.env.send_payer(short), KitError::InvalidInstruction);
+    // On mainnet (local mode) an address someone funded is taken over, as
+    // `create_pda` does for every mainnet account.
+    world.env.squat(board());
     world.init_board().unwrap();
-    assert_eq!(world.env.get::<Board>(&board()).slot, Slot::default());
+    assert_eq!(world.env.owner(&board()), Some(ID));
+}
+
+#[test]
+fn readers_find_the_board_through_the_sponsor() {
+    let (mut world, alice) = setup();
+    let a = alice.pubkey();
+    world.post(10_000);
+    // A board at any other address is refused, even one of this program.
+    let admin = world.env.payer.insecure_clone();
+    world.close_board_as(&admin).unwrap();
+    world.init_board_at([5; 8]).unwrap();
+    let mut data = vec![BUMP];
+    data.extend_from_slice(&1u64.to_le_bytes());
+    let elsewhere = world
+        .env
+        .ix(data, vec![rs(a), w(counter(&a)), r(sponsor()), r(config())]);
+    assert_err(
+        world.env.send(elsewhere, &[&alice]),
+        KitError::InvalidAccount,
+    );
+    world.post(10_000);
+    world.bump(&alice, &a, 1, None).unwrap();
+    assert_eq!(world.count(&a), 1);
 }
 
 #[test]
@@ -623,7 +693,7 @@ fn an_owner_who_did_not_sign_authorises_nothing() {
     let mut bump = vec![BUMP];
     bump.extend_from_slice(&1u64.to_le_bytes());
     let attempts = [
-        (bump, vec![r(a), w(counter(&a)), r(board())]),
+        (bump, vec![r(a), w(counter(&a)), r(sponsor()), r(board())]),
         (
             vec![SETTLE],
             vec![
@@ -701,7 +771,9 @@ fn accounts_that_are_written_must_be_writable() {
     let a = alice.pubkey();
     let mut data = vec![BUMP];
     data.extend_from_slice(&1u64.to_le_bytes());
-    let bump = world.env.ix(data, vec![rs(a), r(counter(&a)), r(board())]);
+    let bump = world
+        .env
+        .ix(data, vec![rs(a), r(counter(&a)), r(sponsor()), r(board())]);
     assert_err(world.env.send(bump, &[&alice]), KitError::InvalidAccount);
     let record = world
         .env

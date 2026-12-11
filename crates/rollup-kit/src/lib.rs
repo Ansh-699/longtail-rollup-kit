@@ -73,6 +73,10 @@ pub enum Error {
     /// Publish time is not after the previous post, or is in the future.
     StalePost = 0x6B08,
     MoveTooLarge = 0x6B09,
+    /// The address of an account the rollup is to create holds lamports, as
+    /// one a stranger funded on Solana does: create it at a fresh nonce
+    /// ([`magicblock::require_free`]).
+    AddressTaken = 0x6B0A,
 }
 
 impl From<Error> for ProgramError {

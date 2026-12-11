@@ -13,6 +13,8 @@ pub use rollup_kit_test::*;
 pub const LOCAL: [u8; 32] = [0; 32];
 pub const VALIDATOR: [u8; 32] = [7; 32];
 pub const HOUR: i64 = 3_600;
+/// The nonce `World::init_board` makes the board with.
+pub const NONCE: [u8; 8] = [9; 8];
 
 pub fn pda(seeds: &[&[u8]]) -> Address {
     Address::find_program_address(seeds, &ID).0
@@ -23,8 +25,12 @@ pub fn config() -> Address {
 pub fn sponsor() -> Address {
     pda(&[SPONSOR_SEED])
 }
+/// The board `World::init_board` makes: `["board", NONCE]`.
 pub fn board() -> Address {
-    pda(&[BOARD_SEED])
+    board_at(&NONCE)
+}
+pub fn board_at(nonce: &[u8; 8]) -> Address {
+    pda(&[BOARD_SEED, nonce])
 }
 pub fn counter(owner: &Address) -> Address {
     pda(&[COUNTER_SEED, owner.as_ref()])
@@ -121,20 +127,33 @@ impl World {
     }
 
     pub fn init_board(&mut self) -> Sent {
-        // The mock Magic program hands over an account the test staged.
-        if self.rollup() && !self.env.exists(&board()) {
-            self.env.stage_ephemeral(board(), size_of::<Board>());
+        self.init_board_at(NONCE)
+    }
+
+    /// `InitBoard` with `nonce`. In rollup mode the board is staged for the
+    /// mock Magic program first, unless something is at its address.
+    pub fn init_board_at(&mut self, nonce: [u8; 8]) -> Sent {
+        let board = board_at(&nonce);
+        if self.rollup() && !self.env.exists(&board) {
+            self.env.stage_ephemeral(board, size_of::<Board>());
         }
         let accounts = vec![
             ws(self.admin()),
             r(config()),
             w(sponsor()),
-            w(board()),
+            w(board),
             r(SYSTEM),
             w(MAGIC_VAULT),
             r(MAGIC_PROGRAM),
         ];
-        self.env.send_payer(self.env.ix(vec![INIT_BOARD], accounts))
+        let mut data = vec![INIT_BOARD];
+        data.extend_from_slice(&nonce);
+        self.env.send_payer(self.env.ix(data, accounts))
+    }
+
+    /// The nonce the sponsor keeps for the board.
+    pub fn board_nonce(&self) -> [u8; 8] {
+        self.env.get::<Sponsor>(&sponsor()).board_nonce
     }
 
     pub fn post_as(
@@ -148,7 +167,12 @@ impl World {
         data.extend_from_slice(&value.to_le_bytes());
         data.extend_from_slice(&confidence.to_le_bytes());
         data.extend_from_slice(&publish_time.to_le_bytes());
-        let accounts = vec![rs(reporter.pubkey()), r(config()), w(board())];
+        let accounts = vec![
+            rs(reporter.pubkey()),
+            r(config()),
+            r(sponsor()),
+            w(board_at(&self.board_nonce())),
+        ];
         self.env.send(self.env.ix(data, accounts), &[reporter])
     }
 
@@ -173,7 +197,12 @@ impl World {
     ) -> Sent {
         let mut data = vec![BUMP];
         data.extend_from_slice(&amount.to_le_bytes());
-        let mut accounts = vec![rs(signer.pubkey()), w(counter(owner)), r(board())];
+        let mut accounts = vec![
+            rs(signer.pubkey()),
+            w(counter(owner)),
+            r(sponsor()),
+            r(board_at(&self.board_nonce())),
+        ];
         accounts.extend(session.map(r));
         self.env.send(self.env.ix(data, accounts), &[signer])
     }
@@ -296,7 +325,7 @@ impl World {
             ws(admin.pubkey()),
             r(config()),
             w(sponsor()),
-            w(board()),
+            w(board_at(&self.board_nonce())),
             w(MAGIC_VAULT),
             r(MAGIC_PROGRAM),
         ];

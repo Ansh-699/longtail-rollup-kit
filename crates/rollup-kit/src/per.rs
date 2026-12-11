@@ -71,6 +71,13 @@ pub mod acl {
     /// empty member list, so no wallet can read the account through the
     /// private rollup and only the owning program's instructions touch it.
     ///
+    /// The permission's address follows from `account`'s, so it can be
+    /// blocked the way any account the rollup creates can (funding it on
+    /// Solana first; refused here with `AddressTaken`) unless `account`'s
+    /// address could not be known before this call: an ephemeral account
+    /// made at a fresh nonce in the same transaction. A delegated account's
+    /// permission is known as soon as the account exists on Solana.
+    ///
     /// `account` is a PDA of the calling program and signs with its seeds;
     /// `payer` pays the permission's ephemeral rent and signs too (pass both
     /// signers when the payer is a PDA). `permission` is
@@ -116,6 +123,7 @@ pub mod acl {
         if members.len() > MAX_MEMBERS {
             return Err(Error::MagicBlockInvalidAccount.into());
         }
+        magicblock::require_free(permission)?;
         CreateEphemeralPermission {
             permissioned_account: account,
             permission,
@@ -168,6 +176,13 @@ pub mod acl {
 ///   rollup. A crank that should be cancellable has a delegated account of
 ///   the program (its sponsor or fee payer PDA) as authority, and the
 ///   program cancels it with [`cancel`](crank::cancel).
+/// * A crank's address is `["crank", sponsor, seed]` under Hydra, so a fixed
+///   seed lets anyone block it by funding that address on Solana: Hydra
+///   then refuses to create it ("invalid account data for instruction",
+///   `scripts/spike-squat.mjs`). Put a fresh [`Nonce`](crate::magicblock::Nonce) in the seed with
+///   [`nonce_seed`](crank::nonce_seed) for every crank, and keep the crank's
+///   address (or the nonce) in the account that runs it. The helpers refuse
+///   an address that is not free (`AddressTaken`, `AlreadyInitialized`).
 pub mod crank {
     use super::*;
     use pinocchio::{
@@ -185,6 +200,19 @@ pub mod crank {
     /// Room for one scheduled instruction with 16 accounts and 64 bytes of
     /// data.
     pub const SCHEDULE_DATA_MAX: usize = 1 + 100 + 35 + 16 * 33 + 64;
+
+    /// A crank seed nobody can guess before the crank exists: `base` (the
+    /// program's own seed, a listing's address, ...) with its last 8 bytes
+    /// replaced by the creator's `nonce`.
+    pub const fn nonce_seed(base: [u8; 32], nonce: &magicblock::Nonce) -> [u8; 32] {
+        let mut seed = base;
+        let mut i = 0;
+        while i < 8 {
+            seed[24 + i] = nonce[i];
+            i += 1;
+        }
+        seed
+    }
 
     /// Schedules one instruction to run in the rollup every `interval_slots`
     /// slots (50 ms each), forever, the first run one interval from now. The
@@ -340,6 +368,7 @@ pub mod crank {
         {
             return Err(Error::MagicBlockInvalidAccount.into());
         }
+        magicblock::require_free(crank)?;
         ephemeral::create::<SCHEDULE_DATA_MAX>(
             sponsor,
             crank,
@@ -387,6 +416,30 @@ pub mod crank {
     /// The address of the crank [`schedule`] creates for `sponsor` and `seed`.
     pub fn crank_address(sponsor: &Address, seed: &[u8; 32]) -> Address {
         find_ephemeral_crank_pda(sponsor.as_array(), seed).0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_nonce_replaces_the_tail_of_the_seed() {
+            let seed = nonce_seed(
+                *b"sealed-tick-00000000000000000000",
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+            );
+            assert_eq!(&seed[..24], b"sealed-tick-000000000000");
+            assert_eq!(seed[24..], [1, 2, 3, 4, 5, 6, 7, 8]);
+            // The same bytes `crankPda` gives in TypeScript (ts/test/nonce.test.ts).
+            let address = crank_address(&Address::new_from_array([7; 32]), &seed);
+            assert_eq!(
+                address.to_bytes(),
+                [
+                    38, 210, 140, 247, 138, 236, 229, 85, 217, 237, 171, 71, 102, 244, 187, 83,
+                    233, 181, 59, 102, 20, 157, 91, 75, 238, 210, 163, 45, 153, 246, 8, 213
+                ]
+            );
+        }
     }
 }
 

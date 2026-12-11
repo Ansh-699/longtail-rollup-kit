@@ -672,9 +672,45 @@ pub const fn ephemeral_rent(data_len: usize) -> u64 {
     ((data_len + 60) * 32) as u64
 }
 
+/// What makes the address of an account the rollup creates unguessable: 8
+/// bytes the creator picks at random for each creating transaction, the
+/// last seed of the account (or the tail of a crank's seed,
+/// `per::crank::nonce_seed`), written into the account's parent in that
+/// same transaction. See "Addresses nobody can block" in the README.
+pub type Nonce = [u8; 8];
+
+/// Reads a creator's [`Nonce`] from instruction data. All zeros is refused
+/// (`InvalidValue`), so a parent can keep zeros for "not made yet".
+pub fn read_nonce(data: &mut crate::Reader) -> Result<Nonce, ProgramError> {
+    let nonce = data.array::<8>()?;
+    if nonce == [0; 8] {
+        return Err(Error::InvalidValue.into());
+    }
+    Ok(nonce)
+}
+
+/// Refuses (`AddressTaken`) an address someone funded: a system account
+/// holding lamports and no data, which is all a stranger can make at a
+/// program's address, by sending lamports to it on Solana. The rollup
+/// shows such an address that way, and the Magic, Hydra and permission
+/// programs then refuse to create an account there ("invalid account data
+/// for instruction", `scripts/spike-squat.mjs`); the caller sends again
+/// with a fresh nonce. An account that already exists is left for the
+/// creating program to refuse. [`create_ephemeral`], `per::crank` and
+/// `per::acl` call it first.
+pub fn require_free(account: &AccountView) -> ProgramResult {
+    if account.owned_by(&pinocchio_system::ID) && account.data_len() == 0 && account.lamports() != 0
+    {
+        return Err(Error::AddressTaken.into());
+    }
+    Ok(())
+}
+
 /// Creates a rollup-only account. Both the sponsor and the new account are
 /// PDAs and sign with seeds; the account never reaches mainnet and cannot
-/// be committed.
+/// be committed. Refuses an address that is not free ([`require_free`]):
+/// give an account the rollup creates a [`Nonce`] among its seeds, or
+/// anyone can block it for good by funding its address on Solana first.
 ///
 /// `magic_program` is not an account of the call itself, but the runtime
 /// only lets a program call another whose account the instruction carries,
@@ -690,6 +726,7 @@ pub fn create_ephemeral(
     if *vault.address() != EPHEMERAL_VAULT_ID || *magic_program.address() != MAGIC_PROGRAM_ID {
         return Err(Error::MagicBlockInvalidAccount.into());
     }
+    require_free(account)?;
     let data = encode_create_ephemeral(data_len);
     let metas = [
         InstructionAccount::writable_signer(sponsor.address()),
@@ -836,4 +873,20 @@ pub fn parse_seeds<'a>(
         return Err(bad());
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nonce_is_eight_bytes_and_never_all_zeros() {
+        let mut data = crate::Reader(&[1, 0, 0, 0, 0, 0, 0, 0, 9]);
+        assert_eq!(read_nonce(&mut data).unwrap(), [1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(data.0, &[9]);
+        let zero: ProgramError = Error::InvalidValue.into();
+        assert_eq!(read_nonce(&mut crate::Reader(&[0; 8])).unwrap_err(), zero);
+        let short: ProgramError = Error::InvalidInstruction.into();
+        assert_eq!(read_nonce(&mut crate::Reader(&[1; 7])).unwrap_err(), short);
+    }
 }

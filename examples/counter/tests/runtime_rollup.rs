@@ -245,7 +245,8 @@ fn the_board_is_an_ephemeral_account_in_rollup_mode() {
     );
     assert_eq!(world.env.owner(&board()), Some(ID));
     assert_eq!(world.env.data(&board()).len(), size_of::<Board>());
-    assert_err(world.init_board(), ProgramError::AccountAlreadyInitialized);
+    assert_eq!(world.board_nonce(), NONCE, "the sponsor keeps the nonce");
+    assert_err(world.init_board(), KitError::AlreadyInitialized);
 
     // The reference works as in local mode.
     world.post(10_000);
@@ -293,9 +294,9 @@ fn ephemeral_calls_need_the_real_vault_and_the_magic_program() {
             vault,
             magic,
         ];
-        world
-            .env
-            .send_payer(world.env.ix(vec![INIT_BOARD], accounts))
+        let mut data = vec![INIT_BOARD];
+        data.extend_from_slice(&NONCE);
+        world.env.send_payer(world.env.ix(data, accounts))
     };
     assert_err(
         create(&mut world, w(tally(&SYSTEM)), r(MAGIC_PROGRAM)),
@@ -329,6 +330,43 @@ fn ephemeral_calls_need_the_real_vault_and_the_magic_program() {
         KitError::MagicBlockInvalidAccount,
     );
     close(&mut world, w(MAGIC_VAULT), r(MAGIC_PROGRAM)).expect("CloseBoard");
+}
+
+/// What `scripts/spike-squat.mjs` shows on a real rollup, as far as the
+/// mock can: an address someone funded is refused before the Magic program
+/// is asked, and nothing changes; a fresh nonce makes the board, and every
+/// reader finds it through the sponsor.
+#[test]
+fn a_board_address_someone_funded_is_refused_and_a_fresh_nonce_works() {
+    let Some(mut world) = world(Dlp::Mock) else {
+        return;
+    };
+    world.init(VALIDATOR).unwrap();
+    let alice = world.user(11);
+    world
+        .env
+        .enter_rollup(&[sponsor(), counter(&alice.pubkey())]);
+    world.env.squat(board());
+    assert_err(world.init_board(), KitError::AddressTaken);
+    assert_eq!(world.board_nonce(), [0; 8]);
+    assert_eq!(
+        world.env.owner(&board()),
+        Some(SYSTEM),
+        "the stranger's lamports stay"
+    );
+
+    let fresh = [5; 8];
+    let meta = world
+        .init_board_at(fresh)
+        .expect("InitBoard at a fresh nonce");
+    let calls = magic_calls(&meta);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].accounts[1].address, board_at(&fresh));
+    assert_eq!(world.board_nonce(), fresh);
+    world.post(10_000);
+    assert_eq!(world.env.get::<Board>(&board_at(&fresh)).slot.value, 10_000);
+    world.bump(&alice, &alice.pubkey(), 2, None).unwrap();
+    assert_eq!(world.count(&alice.pubkey()), 2);
 }
 
 /// Bump, settle with the action, checkpoint and release. Returns the world

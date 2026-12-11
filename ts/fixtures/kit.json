@@ -10,13 +10,14 @@
     "InvalidValue": 27398,
     "ConfidenceTooWide": 27399,
     "StalePost": 27400,
-    "MoveTooLarge": 27401
+    "MoveTooLarge": 27401,
+    "AddressTaken": 27402
   },
   "layouts": {
     "Session": {"size": 104, "fields": {"actions": 10, "owner": 16, "key": 48, "expires_at": 80}},
     "Slot": {"size": 32, "fields": {"value": 0, "confidence": 8, "publish_time": 16, "sequence": 24}}
   },
-  "inputs": {"owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "sessionKey": "2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr", "validator": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx", "mint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR", "expiresAt": "1003600", "actions": 1, "openSessionOpcode": 10, "closeSessionOpcode": 11, "openOpcode": 1, "settleOpcode": 5},
+  "inputs": {"owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "sessionKey": "2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr", "validator": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx", "mint": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR", "expiresAt": "1003600", "actions": 1, "openSessionOpcode": 10, "closeSessionOpcode": 11, "openOpcode": 1, "settleOpcode": 5, "boardNonce": "0909090909090909"},
   "spl": {"payer": "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9", "mint": "5WcE8o73vmsSZXeeWTLm3ty3fAJKCnBWRF6VuKUme5nu", "frozenMint": "6JhaGdekBjU2RfiYWSjYdQAibx4LfSfTNFEeMUHnUVz7", "freezeAuthority": "3EKkiwNLWqoUbzFkPrmKbtUB4EweE6f4STzevYUmezeL", "owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "ata": "2p8ruXhExgFNuUe8H8gTuggLpSkAkCKD6uR2fDpFSbVZ", "decimals": 9, "mintRent": "1461600", "amount": "1500000000", "computeUnits": 300000, "computePrice": "1000"},
   "pdas": {
     "config": "CrRwYF2QEtuWivFF8zDYXBJjS5mehB6K5r9dKaMZcdPy",
@@ -31,6 +32,7 @@
     "actionEscrow": "3TSLq7eeM5zmLF5TtjrtcLBvdAc42PwEdikqBXSorvs2",
     "ata": "GMWTJzmk4A4qknygBd7iyyy79gWYyJGk52isk4tCufrW",
     "programData": "HuuX9BtFPPvomx63gs2ehKyyW37MP5URcT3WqCKf5E7s",
+    "board": "6CV7oCsLpFgYTPTdarWQrXpZ81YVmnUGeo8PJwWCeEkA",
     "delegationProgram": "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh",
     "magicProgram": "Magic11111111111111111111111111111111111111",
     "magicContext": "MagicContext1111111111111111111111111111111",
@@ -41,7 +43,7 @@
   },
   "samples": {
     "session": {"hex": "524b534553534e5f01ff01000000000066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a151515151515151515151515151515151515151515151515151515151515151550500f000000000000000000000000000000000000000000", "values": {"owner": "7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", "key": "2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr", "expiresAt": "1003600", "actions": 1}},
-    "board": {"hex": "435452424f41524401ff0000000000001027000000000000000000000000000041420f00000000000100000000000000", "slotOffset": 16, "values": {"value": "10000", "confidence": "0", "publishTime": "1000001", "sequence": "1"}}
+    "board": {"hex": "435452424f41524401fd0000000000001027000000000000000000000000000041420f00000000000100000000000000", "slotOffset": 16, "values": {"value": "10000", "confidence": "0", "publishTime": "1000001", "sequence": "1"}}
   },
   "instructions": [
     {"name": "open", "data": "01", "accounts": [["7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9", true, true], ["CrRwYF2QEtuWivFF8zDYXBJjS5mehB6K5r9dKaMZcdPy", false, false], ["FtrugwoNWmKj5aLE4zHXp2XMtpUcZoL36Xg7P99mchX4", false, true], ["BBeZeGVhWgyyJLsesg4tmoAHyzWZmZXaD3aMhu27XmZN", false, true], ["11111111111111111111111111111111", false, false], ["8cDcMVoaATfLEY1PcE6TojLYQLdUKDibKcdhUYowGdRP", false, true], ["9zWzjBvVvYZVGLLF9aE4jYGw2ySq5X8SASErhxhA2Yi4", false, true], ["APV5QeqoCFbGztp74uosYEczKScuzZ2SPjBssHhPcM6j", false, true], ["DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh", false, false], ["8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX", false, false]]},

@@ -9,9 +9,9 @@
 //! | Account | Seeds | Where | Holds |
 //! | --- | --- | --- | --- |
 //! | `Config` | `"config"` | mainnet only, read in the rollup | admin, reporter, validator |
-//! | `Sponsor` | `"sponsor"` | delegated | pays commit fees, sponsors the board |
+//! | `Sponsor` | `"sponsor"` | delegated | pays commit fees, sponsors the board, keeps its nonce |
 //! | `Counter` | `"counter", owner` | delegated | count, settled count |
-//! | `Board` | `"board"` | rollup only (ephemeral) | the reference `Slot` |
+//! | `Board` | `"board", nonce` | rollup only (ephemeral) | the reference `Slot` |
 //! | `Tally` | `"tally", owner` | mainnet only | the recorded outcome |
 //! | `Session` | `"session", owner, key` | mainnet only, read in the rollup | a key that may bump |
 //!
@@ -19,6 +19,14 @@
 //! local mode: nothing is delegated, the board is an ordinary program
 //! account and nothing is committed, so LiteSVM runs every instruction.
 //! Anything else is rollup mode. Every check runs in both.
+//!
+//! **The board's address.** At a fixed address anyone could block the
+//! board for good by sending lamports there on Solana before `InitBoard`
+//! (the rollup then refuses to create it). So `InitBoard` takes a nonce the
+//! caller picks at random, makes the board at `["board", nonce]` and writes
+//! the nonce into the sponsor in the same transaction; every reader derives
+//! the board from the sponsor's nonce. An address someone did fund is
+//! refused with `AddressTaken`, and the caller tries a fresh nonce.
 #![no_std]
 
 pinocchio::nostd_panic_handler!();
@@ -118,6 +126,8 @@ pub struct Sponsor {
     pub _pad: [u8; 6],
     /// Commit intents scheduled.
     pub commits: u64,
+    /// The board's last seed; zeros while there is no board.
+    pub board_nonce: magicblock::Nonce,
 }
 
 #[repr(C)]
@@ -176,7 +186,7 @@ unsafe impl Layout for Tally {
 
 const _: () = {
     assert!(size_of::<Config>() == 112);
-    assert!(size_of::<Sponsor>() == 24);
+    assert!(size_of::<Sponsor>() == 32);
     assert!(size_of::<Counter>() == 72);
     assert!(size_of::<Board>() == 48);
     assert!(size_of::<Tally>() == 64);
@@ -200,7 +210,7 @@ pub fn process_instruction(
     match tag {
         INIT => init(program_id, accounts, data),
         OPEN => open(program_id, accounts),
-        INIT_BOARD => init_board(program_id, accounts),
+        INIT_BOARD => init_board(program_id, accounts, data),
         POST_REFERENCE => post_reference(program_id, accounts, data),
         BUMP => bump(program_id, accounts, data),
         SETTLE => settle(program_id, accounts),
@@ -229,6 +239,15 @@ fn load_sponsor<'a>(
     program_id: &Address,
 ) -> Result<&'a mut Sponsor, ProgramError> {
     load_mut::<Sponsor, 1>(view, &[SPONSOR_SEED], program_id)
+}
+
+/// The board's nonce, kept by the sponsor: every reader finds the board
+/// through it.
+fn board_nonce(
+    sponsor: &AccountView,
+    program_id: &Address,
+) -> Result<magicblock::Nonce, ProgramError> {
+    Ok(load::<Sponsor, 1>(sponsor, &[SPONSOR_SEED], program_id, false)?.board_nonce)
 }
 
 /// 0 `Init` (mainnet; once, by the program's upgrade authority): `[admin
@@ -355,24 +374,32 @@ fn open(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     Ok(())
 }
 
-/// 2 `InitBoard` (rollup; anyone): `[payer (s,w), config, sponsor (w),
-/// board (w), system_program, magic_vault (w), magic_program]`.
+/// 2 `InitBoard` (rollup; anyone, while there is no board): `[payer (s,w),
+/// config, sponsor (w), board (w), system_program, magic_vault (w),
+/// magic_program]`, data `nonce [8]` (random, not all zeros).
 ///
 /// In rollup mode the board is a MagicBlock ephemeral account sponsored by
 /// the sponsor: it exists only in the rollup and can never be committed. In
-/// local mode it is an ordinary program account paid by `payer`.
-fn init_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+/// local mode it is an ordinary program account paid by `payer`. Either
+/// way it is `["board", nonce]`, and the sponsor keeps the nonce. An
+/// address that holds lamports is refused (`AddressTaken`): send again with
+/// a fresh nonce.
+fn init_board(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [payer, config, sponsor, board, _system, magic_vault, magic_program, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    let nonce = magicblock::read_nonce(data)?;
     let state = load_config(config, program_id)?;
     let sponsor_state = load_sponsor(sponsor, program_id)?;
-    let (address, bump) = Address::find_program_address(&[BOARD_SEED], program_id);
+    if sponsor_state.board_nonce != [0; 8] {
+        return Err(KitError::AlreadyInitialized.into());
+    }
+    let (address, bump) = Address::find_program_address(&[BOARD_SEED, &nonce], program_id);
     if *board.address() != address {
         return Err(KitError::InvalidAccount.into());
     }
     let b = [bump];
-    let board_seeds = seeds!(BOARD_SEED, &b);
+    let board_seeds = seeds!(BOARD_SEED, &nonce, &b);
     let board_signer = Signer::from(&board_seeds);
     if state.rollup() {
         let sb = [sponsor_state.bump];
@@ -392,17 +419,19 @@ fn init_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         create_pda(payer, board, Board::LEN, program_id, &[board_signer])?;
     }
     init_header::<Board>(bytes_mut(board), bump)?;
+    sponsor_state.board_nonce = nonce;
     Ok(())
 }
 
-/// 3 `PostReference` (rollup; the reporter): `[reporter (s), config, board
-/// (w)]`, data `value i64, confidence u64, publish_time i64`.
+/// 3 `PostReference` (rollup; the reporter): `[reporter (s), config,
+/// sponsor, board (w)]`, data `value i64, confidence u64, publish_time
+/// i64`.
 fn post_reference(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, config, board, ..] = accounts else {
+    let [reporter, config, sponsor, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let value = data.i64()?;
@@ -412,26 +441,28 @@ fn post_reference(
     if !reporter.is_signer() || reporter.address().to_bytes() != state.reporter {
         return Err(Error::Unauthorized.into());
     }
-    let board = load_mut::<Board, 1>(board, &[BOARD_SEED], program_id)?;
+    let nonce = board_nonce(sponsor, program_id)?;
+    let board = load_mut::<Board, 2>(board, &[BOARD_SEED, &nonce], program_id)?;
     board
         .slot
         .post(value, confidence, publish_time, now()?, &Caps::DEFAULT)?;
     Ok(())
 }
 
-/// 4 `Bump` (rollup): `[signer (s), counter (w), board]`, then the
-/// `Session` of `(owner, signer)` when the signer is not the owner. Data
-/// `amount u64`. The counter names its owner, so a session key can act
+/// 4 `Bump` (rollup): `[signer (s), counter (w), sponsor, board]`, then
+/// the `Session` of `(owner, signer)` when the signer is not the owner.
+/// Data `amount u64`. The counter names its owner, so a session key can act
 /// for it.
 fn bump(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [signer, counter, board, rest @ ..] = accounts else {
+    let [signer, counter, sponsor, board, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let amount = data.u64()?;
     let owner = cast::<Counter>(bytes(counter))?.owner;
     session::authorize(program_id, signer, &owner, rest.first(), ACTION_BUMP)?;
     let state = load_mut::<Counter, 2>(counter, &[COUNTER_SEED, &owner], program_id)?;
-    let board = load::<Board, 1>(board, &[BOARD_SEED], program_id, false)?;
+    let nonce = board_nonce(sponsor, program_id)?;
+    let board = load::<Board, 2>(board, &[BOARD_SEED, &nonce], program_id, false)?;
     if !board.slot.is_fresh(now()?, MAX_REFERENCE_AGE) {
         return Err(Error::StaleReference.into());
     }
@@ -577,8 +608,9 @@ fn close(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 }
 
 /// 12 `CloseBoard` (rollup; the admin): `[admin (s,w), config, sponsor (w),
-/// board (w), magic_vault (w), magic_program]`. An ephemeral close refunds the sponsor; a
-/// local-mode board closes to the admin.
+/// board (w), magic_vault (w), magic_program]`. An ephemeral close refunds
+/// the sponsor; a local-mode board closes to the admin. The sponsor forgets
+/// the nonce, so `InitBoard` can make another board.
 fn close_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [admin, config, sponsor, board, magic_vault, magic_program, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -588,7 +620,8 @@ fn close_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult 
         return Err(Error::Unauthorized.into());
     }
     let sponsor_state = load_sponsor(sponsor, program_id)?;
-    load_mut::<Board, 1>(board, &[BOARD_SEED], program_id)?;
+    load_mut::<Board, 2>(board, &[BOARD_SEED, &sponsor_state.board_nonce], program_id)?;
+    sponsor_state.board_nonce = [0; 8];
     if state.rollup() {
         let sb = [sponsor_state.bump];
         let sponsor_seeds = seeds!(SPONSOR_SEED, &sb);

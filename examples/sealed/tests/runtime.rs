@@ -22,9 +22,21 @@ const INSTRUCTIONS_SYSVAR: Address = Address::new_from_array([
     86, 117, 165, 219, 186, 203, 95, 8, 0, 0, 0,
 ]);
 const HYDRA: Address = crank::HYDRA_EPHEMERAL_PROGRAM_ID;
+/// The nonce `schedule` sends.
+const NONCE: [u8; 8] = [3; 8];
 
 fn book() -> Address {
     Address::find_program_address(&[BOOK_SEED], &ID).0
+}
+
+/// The crank seed `Schedule` makes from `nonce`.
+fn seed(nonce: &[u8; 8]) -> [u8; 32] {
+    crank::nonce_seed(CRANK_SEED, nonce)
+}
+
+/// Where `Schedule` with `nonce` puts the crank.
+fn crank_at(nonce: &[u8; 8]) -> Address {
+    crank::crank_address(&book(), &seed(nonce))
 }
 
 /// The program, a recorder at every program it calls, and an initialised
@@ -137,6 +149,28 @@ fn seal_asks_for_a_private_permission_with_no_members() {
     }
 }
 
+/// A permission's address follows from the account it guards, and this
+/// book is a delegated account with a fixed address: anyone can fund the
+/// permission's address before `Seal` (`scripts/spike-squat.mjs`). The kit
+/// refuses it before the permission program is asked; no nonce helps here.
+#[test]
+fn seal_refuses_a_permission_address_someone_funded() {
+    let mut env = setup();
+    let permission = acl::permission_pda_from_permissioned_account(&book());
+    env.squat(permission);
+    let accounts = vec![
+        w(book()),
+        w(permission),
+        w(MAGIC_VAULT),
+        r(MAGIC_PROGRAM),
+        r(acl::PERMISSION_PROGRAM_ID),
+    ];
+    assert_err(
+        env.send_payer(env.ix(vec![SEAL], accounts)),
+        KitError::AddressTaken,
+    );
+}
+
 #[test]
 fn any_wallet_bids_through_the_program() {
     let mut env = setup();
@@ -189,6 +223,7 @@ fn schedule(
     accounts: Vec<AccountMeta>,
 ) -> Result<TransactionMetadata, String> {
     let mut data = vec![SCHEDULE];
+    data.extend_from_slice(&NONCE);
     data.extend_from_slice(&interval.to_le_bytes());
     env.send_payer(env.ix(data, accounts))
 }
@@ -201,7 +236,7 @@ const NOW: u64 = 176;
 fn schedule_creates_one_crank_that_calls_tick() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
 
     // The wrong crank address, a zero interval or the wrong Hydra program.
     assert_err(
@@ -227,7 +262,7 @@ fn schedule_creates_one_crank_that_calls_tick() {
     // compute limit, then the one scheduled instruction: account count,
     // data length, program, metas (flag 2 = writable), data.
     let mut expected = vec![0u8];
-    expected.extend_from_slice(&CRANK_SEED);
+    expected.extend_from_slice(&seed(&NONCE));
     expected.extend_from_slice(book().as_ref());
     for value in [NOW + 20, 20, 0, 0] {
         expected.extend_from_slice(&value.to_le_bytes());
@@ -261,13 +296,43 @@ fn schedule_creates_one_crank_that_calls_tick() {
     );
 }
 
+/// What `scripts/spike-squat.mjs` shows on a real rollup, as far as a
+/// recorder can: a crank address someone funded is refused before Hydra is
+/// asked, and the book keeps no crank; a fresh nonce makes the crank there
+/// and the book keeps its address. A nonce of all zeros is refused.
+#[test]
+fn a_crank_address_someone_funded_is_refused_and_a_fresh_nonce_works() {
+    let mut env = setup();
+    env.svm.warp_to_slot(NOW);
+    let with = |env: &mut Env, nonce: [u8; 8]| {
+        let mut data = vec![SCHEDULE];
+        data.extend_from_slice(&nonce);
+        data.extend_from_slice(&20u64.to_le_bytes());
+        env.send_payer(env.ix(data, schedule_accounts(crank_at(&nonce))))
+    };
+    assert_err(with(&mut env, [0; 8]), KitError::InvalidValue);
+    env.squat(crank_at(&NONCE));
+    assert_err(with(&mut env, NONCE), KitError::AddressTaken);
+    assert_eq!(env.get::<Book>(&book()).crank, [0; 32]);
+
+    let fresh = [4; 8];
+    let meta = with(&mut env, fresh).expect("Schedule at a fresh nonce");
+    let calls = recorded_calls(&meta, &HYDRA);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].data[1..33], seed(&fresh));
+    assert_eq!(&seed(&fresh)[24..], &fresh);
+    assert_eq!(calls[0].accounts[1].address, crank_at(&fresh));
+    assert_eq!(env.get::<Book>(&book()).crank, crank_at(&fresh).to_bytes());
+}
+
 #[test]
 fn a_bounded_schedule_carries_its_number_of_runs() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
     let bounded = |env: &mut Env, runs: &[u8]| {
         let mut data = vec![SCHEDULE];
+        data.extend_from_slice(&NONCE);
         data.extend_from_slice(&20u64.to_le_bytes());
         data.extend_from_slice(runs);
         env.send_payer(env.ix(data, schedule_accounts(crank_address)))
@@ -290,7 +355,7 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
         crank::SchedMeta::readonly(INSTRUCTIONS_SYSVAR.to_bytes()),
     ];
     let args = crank::CreateArgs {
-        seed: CRANK_SEED,
+        seed: seed(&NONCE),
         authority: book().to_bytes(),
         start_slot: NOW + 20,
         interval_slots: 20,
@@ -326,9 +391,10 @@ fn a_bounded_schedule_carries_its_number_of_runs() {
 fn an_explicit_first_run_is_sent_as_given_but_never_in_the_past() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
     let at = |env: &mut Env, interval: u64, runs: u64, start: u64| {
         let mut data = vec![SCHEDULE];
+        data.extend_from_slice(&NONCE);
         for value in [interval, runs, start] {
             data.extend_from_slice(&value.to_le_bytes());
         }
@@ -353,7 +419,7 @@ fn an_explicit_first_run_is_sent_as_given_but_never_in_the_past() {
 fn a_first_run_past_the_last_slot_is_refused() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
     assert_err(
         schedule(&mut env, u64::MAX, schedule_accounts(crank_address)),
         KitError::ArithmeticOverflow,
@@ -374,7 +440,7 @@ fn cancel_accounts(crank_address: Address) -> Vec<AccountMeta> {
 fn cancel_has_hydra_refund_the_book_and_frees_the_schedule() {
     let mut env = setup();
     env.svm.warp_to_slot(NOW);
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
     let cancel =
         |env: &mut Env, accounts: Vec<AccountMeta>| env.send_payer(env.ix(vec![CANCEL], accounts));
     // No crank yet.
@@ -429,7 +495,7 @@ fn cancel_has_hydra_refund_the_book_and_frees_the_schedule() {
 #[test]
 fn tick_runs_only_behind_a_trigger_of_its_own_crank() {
     let mut env = setup();
-    let crank_address = crank::crank_address(&book(), &CRANK_SEED);
+    let crank_address = crank_at(&NONCE);
     schedule(&mut env, 20, schedule_accounts(crank_address)).unwrap();
     let cranker = env.funded(Keypair::new());
     let tick = env.ix(vec![TICK], vec![w(book()), r(INSTRUCTIONS_SYSVAR)]);

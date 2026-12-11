@@ -75,7 +75,8 @@ pub const CUSTODY_SEED: &[u8] = b"custody";
 /// the official crate sizes one with no members) and its crank.
 pub const SPONSOR_LAMPORTS: u64 = magicblock::ephemeral_rent(acl::EphemeralPermission::size_of(0))
     + magicblock::ephemeral_rent(512);
-/// Seed of the one crank this program schedules.
+/// Seed of the one crank this program schedules, before `Schedule` puts its
+/// nonce in the last 8 bytes (`crank::nonce_seed`).
 pub const CRANK_SEED: [u8; 32] = *b"sealed-tick-00000000000000000000";
 
 /// This program's `["identity"]` PDA, which signs randomness requests.
@@ -245,18 +246,23 @@ fn place_bid(program_id: &Address, accounts: &[AccountView], data: &mut Reader) 
 }
 
 /// 3 `Schedule` (rollup; once): `[book (w), crank (w), magic_vault (w),
-/// magic_program, hydra_program, instructions_sysvar]`, data
-/// `interval_slots u64`, then optionally `runs u64`, then optionally
-/// `start_slot u64`. Creates the crank, sponsored by the book, that calls
-/// `Tick` every `interval_slots` rollup slots: forever, or `runs` times when
-/// a count is given, the first run one interval from now or at
-/// `start_slot` (then `runs` 0 is forever). The book is the crank's
-/// authority, so `Cancel` can end it.
+/// magic_program, hydra_program, instructions_sysvar]`, data `nonce [8]`
+/// (random, not all zeros), `interval_slots u64`, then optionally `runs
+/// u64`, then optionally `start_slot u64`. Creates the crank, sponsored by
+/// the book, that calls `Tick` every `interval_slots` rollup slots: forever,
+/// or `runs` times when a count is given, the first run one interval from
+/// now or at `start_slot` (then `runs` 0 is forever). The book is the
+/// crank's authority, so `Cancel` can end it.
+///
+/// The crank's seed ends with the nonce, so its address cannot be known
+/// before this runs, and the book keeps the address. One someone funded
+/// first is refused (`AddressTaken`): send again with a fresh nonce.
 fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [book, crank_view, magic_vault, magic_program, hydra_program, instructions, ..] = accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    let seed = crank::nonce_seed(CRANK_SEED, &magicblock::read_nonce(data)?);
     let interval_slots = data.u64()?;
     let mut optional = || -> Result<Option<u64>, ProgramError> {
         if data.0.is_empty() {
@@ -295,7 +301,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_vault,
             magic_program,
             hydra_program,
-            CRANK_SEED,
+            seed,
             authority,
             interval_slots,
             tick,
@@ -307,7 +313,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_vault,
             magic_program,
             hydra_program,
-            CRANK_SEED,
+            seed,
             authority,
             interval_slots,
             runs,
@@ -320,7 +326,7 @@ fn schedule(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -
             magic_vault,
             magic_program,
             hydra_program,
-            CRANK_SEED,
+            seed,
             authority,
             start_slot,
             interval_slots,

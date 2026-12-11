@@ -16,6 +16,7 @@ export const KIT_ERRORS: ErrorTable = {
   0x6b07: { name: "ConfidenceTooWide", message: "The posted value is too uncertain." },
   0x6b08: { name: "StalePost", message: "The posted value is not newer than the last one." },
   0x6b09: { name: "MoveTooLarge", message: "The posted value moved too far at once." },
+  0x6b0a: { name: "AddressTaken", message: "Someone sent funds to that address first; try again at a new one." },
 };
 
 export interface ProgramError {

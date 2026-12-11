@@ -547,6 +547,15 @@ impl Env {
         self.svm.set_sysvar(&clock);
     }
 
+    /// What anyone can do to any address without its key: send it lamports
+    /// on Solana. Leaves a system account with no data holding the
+    /// rent-exempt minimum, which is how the rollup then shows that address
+    /// (`scripts/spike-squat.mjs`), and where the rollup will not create an
+    /// account (`rollup_kit::magicblock::require_free`).
+    pub fn squat(&mut self, address: Address) {
+        self.install(address, vec![], SYSTEM);
+    }
+
     /// Writes a rent-exempt account.
     pub fn install(&mut self, address: Address, data: Vec<u8>, owner: Address) {
         let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());

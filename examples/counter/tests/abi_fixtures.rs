@@ -48,10 +48,11 @@ fn error_name(error: KitError) -> &'static str {
         KitError::ConfidenceTooWide => "ConfidenceTooWide",
         KitError::StalePost => "StalePost",
         KitError::MoveTooLarge => "MoveTooLarge",
+        KitError::AddressTaken => "AddressTaken",
     }
 }
 
-const ERRORS: [KitError; 10] = [
+const ERRORS: [KitError; 11] = [
     KitError::InvalidInstruction,
     KitError::InvalidAccount,
     KitError::AlreadyInitialized,
@@ -62,6 +63,7 @@ const ERRORS: [KitError; 10] = [
     KitError::ConfidenceTooWide,
     KitError::StalePost,
     KitError::MoveTooLarge,
+    KitError::AddressTaken,
 ];
 
 /// Instructions of other programs that the client encodes, and the inputs
@@ -261,6 +263,7 @@ fn build() -> String {
         ),
         ("ata", world.env.ata(&a, &mint)),
         ("programData", world.env.program_data()),
+        ("board", board()),
         ("delegationProgram", DELEGATION_PROGRAM),
         ("magicProgram", MAGIC_PROGRAM),
         ("magicContext", MAGIC_CONTEXT),
@@ -299,7 +302,7 @@ fn build() -> String {
             "    \"Session\": {{\"size\": {session_size}, \"fields\": {{\"actions\": {s_actions}, \"owner\": {s_owner}, \"key\": {s_key}, \"expires_at\": {s_expires}}}}},\n",
             "    \"Slot\": {{\"size\": {slot_size}, \"fields\": {{\"value\": {v}, \"confidence\": {c}, \"publish_time\": {p}, \"sequence\": {q}}}}}\n",
             "  }},\n",
-            "  \"inputs\": {{\"owner\": \"{owner}\", \"sessionKey\": \"{key}\", \"validator\": \"{validator}\", \"mint\": \"{mint}\", \"expiresAt\": \"{expires}\", \"actions\": {actions}, \"openSessionOpcode\": {open_op}, \"closeSessionOpcode\": {close_op}, \"openOpcode\": {open_opcode}, \"settleOpcode\": {settle_opcode}}},\n",
+            "  \"inputs\": {{\"owner\": \"{owner}\", \"sessionKey\": \"{key}\", \"validator\": \"{validator}\", \"mint\": \"{mint}\", \"expiresAt\": \"{expires}\", \"actions\": {actions}, \"openSessionOpcode\": {open_op}, \"closeSessionOpcode\": {close_op}, \"openOpcode\": {open_opcode}, \"settleOpcode\": {settle_opcode}, \"boardNonce\": \"{board_nonce}\"}},\n",
             "  \"spl\": {spl},\n",
             "  \"pdas\": {{\n{pdas}\n  }},\n",
             "  \"samples\": {{\n",
@@ -331,6 +334,7 @@ fn build() -> String {
         close_op = CLOSE_SESSION,
         open_opcode = OPEN,
         settle_opcode = SETTLE,
+        board_nonce = hex(&NONCE),
         spl = other.inputs,
         pdas = pdas.join(",\n"),
         session_hex = hex(&session_bytes),
