@@ -17,21 +17,21 @@ Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 
 
 | Claim | How it was checked |
 | --- | --- |
-| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 17 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 8 unit tests |
-| The counter builds for SBF and every instruction runs, refusals included, its `Init` only by the upgrade authority | `cargo test -p counter --features runtime-tests`: 27 local-mode tests on the built `.so` |
-| Delegate-on-create works against the real delegation program | 3 of the 16 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
+| The hand-encoded delegation, commit, undelegate and ephemeral-account bytes match the official crates | `cargo test -p rollup-kit`: 17 encoding tests against `magicblock-delegation-program-api` 3.1.0 and `magicblock-magic-program-api` 0.10.1, plus 9 unit tests (11 with `--features per`) |
+| The counter builds for SBF and every instruction runs, refusals included, its `Init` only by the upgrade authority, its board at a nonce | `cargo test -p counter --features runtime-tests`: 29 local-mode tests on the built `.so` |
+| Delegate-on-create works against the real delegation program | 3 of the 17 rollup-mode tests, against a delegation program binary from the test fixtures of MagicBlock's validator repository (sha256 `2d6b859d…1718`, a July 2026 build; whether devnet runs the same build was not checked). They print a notice and pass when no binary is found |
 | Commits, the commit action, commit-and-undelegate, the undelegate callback and ephemeral create and close are well-formed CPIs carrying the byte-checked data | The other rollup-mode tests, against **mocks** (see below) |
-| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 17 tests, the calls against recorders, each pinned to the official crate's bytes or, where the kit builds the call itself, to what the deployed program accepted on the local rollup |
-| On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 17 of 17 checks against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
+| The official `ephemeral-rollups-pinocchio` 0.18.2 builds for SBF under `no_std` and its permission, Hydra, VRF and token calls run without an allocator | `cargo build-sbf` of `examples/sealed`, and `cargo test -p sealed --features runtime-tests`: 20 tests, the calls against recorders, each pinned to the official crate's bytes or, where the kit builds the call itself, to what the deployed program accepted on the local rollup |
+| On a real rollup: delegation on create, an ephemeral account and its rent, rollup writes staying off mainnet until a commit, a commit with its post-commit action, commit-and-undelegate, the top-up of a delegated fee payer | `scripts/local-rollup.sh ... -- node scripts/spike-counter.mjs ... --send`: 21 of 21 checks on 11 Dec 2026 (the board at a nonce, the committor's version 1 transaction read) against MagicBlock's own validators run **locally** (`@magicblock-labs/ephemeral-validator` 2.0.3: real delegation program, real Magic program). See "Spike 1" below for what a local run does not show |
 | A sealed account: no wallet can read it or the transactions that touch it, and any wallet's transaction can still change it | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-sealed.mjs ... --send`: 14 of 14 checks against the local rollup and MagicBlock's query filtering service 0.1.3 |
 | Anyone can block an account the rollup has not created yet by funding its address on Solana; a nonce in the address stops it | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-squat.mjs ... --send` on 11 Dec 2026: 8 of 8 at bcf32fb (an ephemeral account, a crank and a permission at fixed addresses all blocked), 13 of 13 at the nonce (refused with `AddressTaken`, made at a fresh nonce, untouched when funded afterwards). LiteSVM: the same refusals before the Magic program, Hydra or the permission program is called |
 | A Hydra crank fires a scheduled instruction on its own, once an interval from one interval after it is made, and stops after its runs; a program cancels its crank and gets the rent back; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 16 of 16 checks on 11 Dec 2026 against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
-| A stranger can delegate anyone's eata, balance and all, to a validator nobody runs, and give anyone's eata a permission (flag 0), whether it is on Solana or delegated; an eata deposited and delegated in one transaction leaves no window | `cargo test -p sealed --features runtime-tests --test espl_deployed`: 4 tests in LiteSVM with the eSPL, delegation and permission programs of the validator package 2.0.3 (`ESPL_SO`, `DLP_SO`, `PERMISSION_SO` take other builds) |
+| A stranger can delegate anyone's eata, balance and all, to a validator nobody runs, and give anyone's eata a permission (flag 0), whether it is on Solana or delegated; an eata deposited and delegated in one transaction leaves no window | `cargo test -p sealed --features runtime-tests --test espl_deployed`: 4 tests (and a fifth for the close's layout) in LiteSVM with the eSPL, delegation and permission programs of the validator package 2.0.3 (`ESPL_SO`, `DLP_SO`, `PERMISSION_SO` take other builds) |
 | Ephemeral token accounts: a vault, an eata each for a wallet and a program's custodian PDA, deposits, delegation, a transfer inside the rollup, undelegation by the owner only, withdrawal, closing the empty eatas; the deployed sizes (eata 80 bytes, vault 65) and the three builders the official crate gets wrong | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-espl.mjs ... --send`: 15 of 15 checks on 11 Dec 2026, the wallet through `rollup-kit-web`, the custodian through `per::spl` by CPI |
 | feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
-| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint, the top-up's in-flight check | `cargo test -p feed-kit`: 60 tests (39 unit, 21 client), HTTP ones against local mock servers |
-| The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 53 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
-| The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant. Round 4: 6 of `require_upgrade_authority` and 4 of the top-up's in-flight check, all killed |
+| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint, the top-up's in-flight check, the private rollup's door login | `cargo test -p feed-kit`: 63 tests (39 unit, 22 client, 2 door), HTTP ones against local mock servers; the door login also against MagicBlock's door on a local private rollup (`-- --ignored`, 11 Dec 2026) |
+| The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 64 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
+| The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant. Round 4: 6 of `require_upgrade_authority` and 4 of the top-up's in-flight check, all killed. Round 5: 12 of the nonce pattern, the free-address checks and the close builder, and 3 of the launcher's queue, all killed |
 
 Not verified, because it needs devnet, a key or a device:
 
@@ -40,7 +40,7 @@ Not verified, because it needs devnet, a key or a device:
 * Ephemeral accounts: the 10,240 byte ceiling and whether they survive a rollup restart.
 * The private rollup on MagicBlock's TEE endpoint. Sealing, sealed reads, a non-member's write, a Hydra crank firing on its own and ephemeral token accounts pass on the local stack ("Spike 2", "Spike 2b" and "Spike 3" below).
 * feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
-* The Mobile Wallet Adapter signer on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
+* The Mobile Wallet Adapter signer and sender on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
 * `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
 * A deployable program id: the examples build with a placeholder nobody holds a key for.
 
@@ -67,15 +67,15 @@ cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entry
 cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
 # Tests
-cargo test -p rollup-kit                              # 8 unit + 17 encoding (9 unit with --features per)
-cargo test -p rollup-kit-test                         # 11, the harness on itself
-cargo test -p counter --features runtime-tests        # 27 local + 16 rollup + 1 fixtures; needs counter.so
-cargo test -p sealed --features runtime-tests         # 17; needs sealed.so
-cargo test -p feed-kit                                # 39 unit + 21 client (+ 9 live, ignored)
-# REQUIRE_REAL_DLP=1 makes a missing delegation program a failure, not a skip
+cargo test -p rollup-kit                              # 9 unit + 17 encoding (11 unit with --features per)
+cargo test -p rollup-kit-test                         # 12, the harness on itself
+cargo test -p counter --features runtime-tests        # 29 local + 17 rollup + 1 fixtures; needs counter.so
+cargo test -p sealed --features runtime-tests         # 20 + 5 against the deployed eSPL program; needs sealed.so
+cargo test -p feed-kit                                # 39 unit + 22 client + 2 door (+ 1 door, 9 live, ignored)
+# REQUIRE_REAL_DLP=1 makes a missing delegation program (or eSPL or permission program) a failure, not a skip
 
 pnpm install        # also builds dist/ (prepare)
-pnpm test           # 53, on @solana/kit 8.6.0 and again on 5.5.1
+pnpm test           # 64, on @solana/kit 8.6.0 and again on 5.5.1
 pnpm typecheck      # against both
 bash scripts/secret-scan.sh
 ```
@@ -409,7 +409,7 @@ scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
   node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --authority "$AUTHORITY" --send
 ```
 
-`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: other callers wait on a lock outside every repository and take it in the order they came. On 11 Dec 2026 all 19 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
+`local-rollup.sh` starts a local Solana validator and a local MagicBlock rollup, runs the command and removes both, then says whether anything is left running (it should say "nothing left running"). One run at a time: other callers wait on a lock outside every repository and take it in the order they came. On 11 Dec 2026 all 21 checks passed, the first being that only the upgrade authority can `Init`. What the run showed:
 
 | Fact | Measured locally |
 | --- | --- |

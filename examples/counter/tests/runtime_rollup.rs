@@ -367,6 +367,24 @@ fn a_board_address_someone_funded_is_refused_and_a_fresh_nonce_works() {
     assert_eq!(world.env.get::<Board>(&board_at(&fresh)).slot.value, 10_000);
     world.bump(&alice, &alice.pubkey(), 2, None).unwrap();
     assert_eq!(world.count(&alice.pubkey()), 2);
+
+    // A board at another nonce is refused, even a real one: the mock
+    // leaves a closed board in place, and the sponsor names the next.
+    let admin = world.env.payer.insecure_clone();
+    world.close_board_as(&admin).unwrap();
+    world.init_board_at([6; 8]).unwrap();
+    world.post(10_000);
+    let a = alice.pubkey();
+    let mut data = vec![BUMP];
+    data.extend_from_slice(&1u64.to_le_bytes());
+    let stale = world.env.ix(
+        data,
+        vec![rs(a), w(counter(&a)), r(sponsor()), r(board_at(&fresh))],
+    );
+    assert_eq!(world.env.get::<Board>(&board_at(&fresh)).disc, *b"CTRBOARD");
+    assert_err(world.env.send(stale, &[&alice]), KitError::InvalidAccount);
+    world.bump(&alice, &a, 1, None).unwrap();
+    assert_eq!(world.count(&a), 3);
 }
 
 /// Bump, settle with the action, checkpoint and release. Returns the world
