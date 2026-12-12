@@ -5,8 +5,7 @@ on:
   push:
   pull_request:
 
-# Written for the pinned toolchain in toolchain/runtime.env. This workflow
-# has not run yet: the repository has no remote.
+# Tests use the toolchain in toolchain/runtime.env.
 jobs:
   rust:
     runs-on: ubuntu-24.04

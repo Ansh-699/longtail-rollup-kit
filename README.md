@@ -41,7 +41,7 @@ Still unverified after the devnet checks
 * Hardware attestation, the exact member count and hidden book contents on the hosted TEE, and VRF there.
 * feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
 * The Mobile Wallet Adapter signer and sender on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
-* `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
+
 * New builds default to placeholder addresses. Use the matching program ID at build time for any deployment.
 
 ### The mocks
@@ -511,3 +511,7 @@ A stranger with no role sends 1,000,000 lamports on Solana to an address before 
 | Does funding the address after the account exists matter? | No: the board (0 lamports and 48 bytes in the rollup) took a post, and the crank (223 bytes) ran all 4 of its runs after the stranger funded their addresses |
 | A delegated account's permission? | Still blocked: the address follows from the book, which is public on Solana. Refused with `AddressTaken` |
 
+
+### Private CI
+
+Buffer, Broker, Depthmark and Chit each use a separate read-only deploy key for this repository. Each application pins its checkout in its own workflow. Rotate the matching key and its repository secret `ROLLUP_KIT_SSH_KEY` together.
