@@ -117,6 +117,26 @@ impl Rpc {
         self.call_at(&self.url, method, params).await
     }
 
+    /// Check the destination before starting a live price reporter. Even a
+    /// failed transaction can leave its instruction data on a base ledger.
+    /// This checks routing, not the validator's hardware or retention policy.
+    pub async fn require_rollup(&self, validator: &Pubkey) -> Result<()> {
+        if *validator == [0; 32] {
+            bail!("live reference data requires a nonzero rollup validator");
+        }
+        if self.fallback.is_some() {
+            bail!("a live reference feed cannot use a fallback RPC");
+        }
+        let result = self
+            .call("getIdentity", json!([]))
+            .await
+            .map_err(|_| anyhow!("could not verify the rollup RPC identity"))?;
+        if result["identity"].as_str() != Some(b58(validator).as_str()) {
+            bail!("rollup RPC identity does not match the configured validator");
+        }
+        Ok(())
+    }
+
     async fn call_at(&self, url: &str, method: &str, params: Value) -> Result<Value> {
         // without_url: keyed RPC URLs carry their API key in the query string; keep it out of logs.
         let body: Value = self
@@ -377,6 +397,31 @@ mod tests {
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         url
+    }
+
+    #[tokio::test]
+    async fn live_references_require_one_matching_rollup() {
+        let validator = [7; 32];
+        let url = rpc_server(json!({"result": {"identity": b58(&validator)}})).await;
+        let rpc = Rpc::new(&url).unwrap();
+        rpc.require_rollup(&validator).await.unwrap();
+        assert!(rpc.require_rollup(&[8; 32]).await.is_err());
+        assert!(rpc
+            .with_fallback("http://127.0.0.1:1")
+            .require_rollup(&validator)
+            .await
+            .is_err());
+        for response in [json!({"result": {}}), json!({"error": "private token"})] {
+            let rpc = Rpc::new(&rpc_server(response).await).unwrap();
+            let error = rpc.require_rollup(&validator).await.unwrap_err();
+            assert!(!format!("{error:#}").contains("private token"));
+        }
+        let local = rpc_server(json!({"result": {"identity": b58(&[0; 32])}})).await;
+        assert!(Rpc::new(&local)
+            .unwrap()
+            .require_rollup(&[0; 32])
+            .await
+            .is_err());
     }
 
     #[tokio::test]
