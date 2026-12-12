@@ -22,6 +22,7 @@ export declare function options<S extends Record<string, string | undefined> = R
 ): Options & { [K in keyof S]: string | S[K] };
 
 export declare function loadSigner(path: string): Promise<KeyPairSigner>;
+export declare function devnetOnly(o: { send: boolean }, l1: Rpc<SolanaRpcApi>): Promise<void>;
 export declare function rpcFor(url: string): Rpc<SolanaRpcApi>;
 export declare function attach(instruction: Instruction, signers: readonly TransactionSigner[]): Instruction;
 

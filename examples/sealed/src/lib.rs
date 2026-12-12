@@ -1,7 +1,7 @@
 //! Sealed: the spike program for the private rollup, written against
-//! rollup-kit's `per` feature. Code only: it builds for SBF and its calls
-//! are well formed, but nothing here has met the real permission, Hydra,
-//! VRF or ephemeral SPL programs.
+//! rollup-kit's `per` feature. The hosted devnet checks cover the sealed
+//! book, a finite Hydra crank and the ephemeral SPL round trip. See
+//! docs/devnet/README.md for the limits of the tests.
 //!
 //! One `Book` account (`"book"`) holds the best bid of a sealed auction.
 //!

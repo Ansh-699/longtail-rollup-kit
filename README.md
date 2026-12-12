@@ -13,7 +13,7 @@ Shared plumbing for Solana programs that keep their state in a MagicBlock epheme
 
 ## What is verified and what is not
 
-Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 2026 as each row says. Nothing has touched devnet or mainnet.
+On 12 Dec 2026 both examples ran on Solana devnet and hosted MagicBlock validators. See [signatures, readbacks and recovery](docs/devnet/README.md) and the [private rehearsal](scripts/spike-sealed.md). The earlier local checks are below. No mainnet transactions were sent.
 
 | Claim | How it was checked |
 | --- | --- |
@@ -33,16 +33,16 @@ Verified here means a command in this README ran and passed, on 9, 10 or 11 Dec 
 | The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 64 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
 | The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant. Round 4: 6 of `require_upgrade_authority` and 4 of the top-up's in-flight check, all killed. Round 5: 12 of the nonce pattern, the free-address checks and the close builder, and 3 of the launcher's queue, all killed |
 
-Not verified, because it needs devnet, a key or a device:
+Still unverified after the devnet checks
 
-* On devnet or mainnet, anything at all. The local run uses MagicBlock's validator binaries, but fees, commit sponsorship, timing and the deployed program versions there can differ.
-* What a failed post-commit action leaves behind, and an action that needs more than its default budget.
+* The fee schedule beyond sponsored commits and mainnet behavior.
+* A post-commit action needing more than its default compute budget.
 * Ephemeral accounts: the 10,240 byte ceiling and whether they survive a rollup restart.
-* The private rollup on MagicBlock's TEE endpoint. Sealing, sealed reads, a non-member's write, a Hydra crank firing on its own and ephemeral token accounts pass on the local stack ("Spike 2", "Spike 2b" and "Spike 3" below).
+* Hardware attestation, the exact member count and hidden book contents on the hosted TEE, and VRF there.
 * feed-kit's reporter against a live rollup, and its Rust top-up job on a cluster (the same instruction built in JavaScript works in the local run).
 * The Mobile Wallet Adapter signer and sender on a device, the Privy and Wallet Standard signers against the real libraries, `execute` against a real RPC.
 * `.github/workflows/ci.yml`: the repository has no remote, so it has never run.
-* A deployable program id: the examples build with a placeholder nobody holds a key for.
+* New builds default to placeholder addresses. Use the matching program ID at build time for any deployment.
 
 ### The mocks
 
@@ -426,7 +426,7 @@ Local set-up the script does for itself and devnet does not need: it funds the e
 
 **Disk.** The rollup writes two 4 GiB ledger files in full before it starts (8.1 GB with AccountsDB), whatever the superblock length or `[engine.ledger] size-limit`; a preload that turns `fallocate` into a sparse extend does not help, because the rollup process carried and mapped it and both files were still fully allocated (the shim itself worked on `fallocate(1)`: 64 MiB apparent, 0 on disk). The local Solana validator's ledger then grows by its RocksDB write-ahead log: 108 MB a minute, measured over 150 s on 11 Dec 2026, the same with `--limit-ledger-size 10000` (a cap on shreds, not on that log); Buffer measured about 170 MB a minute over a 33-minute run once memtables flush. So the launcher asks for 8.1 GB plus 0.17 GB for each minute of `LOCAL_ROLLUP_MINUTES` (default 2) plus a floor (`LOCAL_ROLLUP_FLOOR_MB`, default 300), and a watchdog stops the run, exit 74, if free space falls under the floor: a full disk kills the rollup (`StorageFull`) and every build on the machine.
 
-Still to show on devnet (`--validator <identity> --keypair <admin wallet>`, which spends SOL): the same 17 checks, the real commit fee after the sponsored commits run out, and what a failed action leaves behind.
+[Devnet evidence](docs/devnet/README.md) covers the normal run and an interrupted action. The fee beyond the sponsored allowance remains unmeasured.
 
 ### Spike 2: the sealed account (the deciding half passes locally)
 

@@ -115,8 +115,13 @@ export async function send(o, rpc, label, instructions, payer, extra = [], log =
   const tx = await signTransactionMessageWithSigners(message);
   const signature = getSignatureFromTransaction(tx);
   const started = performance.now();
-  await rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", skipPreflight: true }).send();
-  for (let i = 0; i < 300; i++) {
+  // Retry only the same signed bytes while the RPC has no record of the
+  // transaction. Re-signing with a fresh blockhash could pay out twice.
+  const wire = getBase64EncodedWireTransaction(tx);
+  const submit = () => rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send();
+  await submit();
+  let nextRetry = started + 2_000;
+  while (performance.now() - started < 30_000) {
     const { value } = await rpc.getSignatureStatuses([signature]).send();
     const status = value[0];
     if (status?.err) {
@@ -129,6 +134,11 @@ export async function send(o, rpc, label, instructions, payer, extra = [], log =
       const fee = (await fetchTx(rpc, signature))?.meta?.fee ?? null;
       log(`${label}: ${signature} in ${ms} ms, fee ${fee ?? "unknown"}`);
       return { signature, ms, fee: fee === null ? null : Number(fee) };
+    }
+    if (!status && performance.now() >= nextRetry) {
+      // A duplicate may be refused while the first send is being confirmed.
+      await submit().catch(() => {});
+      nextRetry = performance.now() + 2_000;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -204,12 +214,19 @@ export async function login(door, signer) {
     body: JSON.stringify({ pubkey: signer.address, challenge: challenge.challenge, signature }),
   });
   const body = await response.json().catch(() => ({}));
-  if (!body.token) throw new Error(`login refused: ${response.status} ${JSON.stringify(body)}`);
+  if (!response.ok || !body.token) throw new Error(`login refused: ${response.status}`);
   return body.token;
 }
 
+/** Rehearsals must refuse another cluster before sending any transaction. */
+export async function devnetOnly(o, l1) {
+  if (o.send && await l1.getGenesisHash().send() !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG") {
+    throw new Error("This rehearsal only runs on Solana devnet");
+  }
+}
+
 export async function accountBytes(rpc, account) {
-  const { value } = await rpc.getAccountInfo(account, { encoding: "base64" }).send();
+  const { value } = await rpc.getAccountInfo(account, { encoding: "base64", commitment: "confirmed" }).send();
   return value ? { owner: value.owner, lamports: value.lamports, data: new Uint8Array(Buffer.from(value.data[0], "base64")) } : null;
 }
 
@@ -218,5 +235,5 @@ export function loadJson(path) {
 }
 
 export function banner(o, what, log = console.log) {
-  log(`${what}\n  L1 ${o.l1}\n  ER ${o.er}\n  mode ${o.validator ? `rollup (validator ${o.validator})` : "local (no delegation)"}\n  ${o.send ? "SENDING" : "dry run: pass --send to sign and send"}`);
+  log(`${what}\n  L1 ${new URL(o.l1).origin}\n  ER ${new URL(o.er).origin}\n  mode ${o.validator ? `rollup (validator ${o.validator})` : "local (no delegation)"}\n  ${o.send ? "SENDING" : "dry run: pass --send to sign and send"}`);
 }

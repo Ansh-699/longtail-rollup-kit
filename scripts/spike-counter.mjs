@@ -18,6 +18,9 @@
 //
 //   node scripts/spike-counter.mjs --program <id> --validator <rollup validator> --keypair <file> --send
 //
+// After a successful devnet run, --retry-action reuses that funded sponsor.
+// It directs one Record to a missing test tally and retries on the real one.
+//
 // Without --send it prints the plan and sends nothing. Exit code 1 if any
 // check fails.
 import { writeFileSync } from "node:fs";
@@ -43,13 +46,15 @@ import {
   w,
   ws,
 } from "../dist/index.js";
-import { accountBytes, banner, fetchTx, loadSigner, options, rpcFor, send } from "./lib.mjs";
+import { accountBytes, banner, devnetOnly, fetchTx, loadSigner, options, rpcFor, send } from "./lib.mjs";
 
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const OP = { INIT: 0, OPEN: 1, INIT_BOARD: 2, POST_REFERENCE: 3, BUMP: 4, SETTLE: 5, RECORD: 6, CHECKPOINT: 7, RELEASE: 8, CLOSE: 9, CLOSE_BOARD: 12 };
 
 const o = options({ program: process.env.COUNTER_PROGRAM_ID, out: "", float: "10000000", authority: undefined });
-const local = /127\.0\.0\.1|localhost/.test(o.l1) && /127\.0\.0\.1|localhost/.test(o.er);
+const retry = o.has("retry-action");
+const local = [o.l1, o.er].every((url) => ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname));
+if (local && retry) throw new Error("--retry-action needs the funded devnet example");
 if (local) o.validator ??= LOCAL_VALIDATOR;
 banner(o, "rollup-kit spike 1: counter");
 if (!o.program) throw new Error("--program <counter program id> (or COUNTER_PROGRAM_ID)");
@@ -95,6 +100,8 @@ if (!o.send) {
   const signature = await l1.requestAirdrop(me.address, lamports(10_000_000_000n)).send();
   await until("the airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
 } else {
+  await devnetOnly(o, l1);
+  if ((await er.getIdentity().send()).identity !== validator) throw new Error("unexpected rollup validator");
   me = await loadSigner(o.keypair);
 }
 
@@ -108,6 +115,7 @@ let board = await pda(program, ["board", boardNonce]);
 const counter = await pda(program, ["counter", addressBytes(me.address)]);
 const tally = await pda(program, ["tally", addressBytes(me.address)]);
 const commit = await commitTail(validator);
+const destination = retry ? await pda(program, ["missing-test-tally", addressBytes(me.address), boardNonce]) : tally;
 
 const ix = {
   init: async (admin = me.address) =>
@@ -125,7 +133,7 @@ const ix = {
   postReference: (value, publishTime) =>
     instruction(program, new Data(OP.POST_REFERENCE).i64(value).u64(0).i64(publishTime), [rs(me.address), r(config), r(sponsor), w(board)]),
   bump: (amount) => instruction(program, new Data(OP.BUMP).u64(amount), [rs(me.address), w(counter), r(sponsor), r(board)]),
-  settle: () => instruction(program, new Data(OP.SETTLE), [rs(me.address), r(config), w(counter), w(sponsor), r(tally), ...commit]),
+  settle: () => instruction(program, new Data(OP.SETTLE), [rs(me.address), r(config), w(counter), w(sponsor), r(destination), ...commit]),
   checkpoint: () => instruction(program, new Data(OP.CHECKPOINT), [rs(me.address), r(config), w(counter), w(sponsor), ...commit]),
   record: () => instruction(program, new Data(OP.RECORD), [r(counter), w(tally)]),
   release: () => instruction(program, new Data(OP.RELEASE), [rs(me.address), r(config), w(counter), w(sponsor), ...commit]),
@@ -153,19 +161,29 @@ const sponsorCommits = async (rpc) => {
 const sponsorBoardNonce = async (rpc) => (await accountBytes(rpc, sponsor))?.data.slice(24, 32);
 
 if (!o.send) {
-  await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
+  if (!retry) await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
   await step("Open (delegates the counter)", l1, [await ix.open()], me);
   await step("InitBoard (ephemeral)", er, [ix.initBoard()], me);
   await step("PostReference + Bump 3", er, [ix.postReference(1_000_000, 0), ix.bump(3)], me);
-  await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, BigInt(o.float))], me);
-  await step("Settle (commit + Record action)", er, [ix.settle()], me);
+  if (!retry) await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, BigInt(o.float))], me);
+  await step(retry ? "Settle with a missing test tally" : "Settle (commit + Record action)", er, [ix.settle()], me);
+  if (retry) await step("Retry Record twice in one transaction", l1, [ix.record(), ix.record()], me);
   await step("Release (commit + undelegate)", er, [ix.release()], me);
   await step("Close", l1, [ix.close()], me);
   await step("CloseBoard", er, [ix.closeBoard()], me);
   process.exit(0);
 }
 
-if (await accountBytes(l1, config)) throw new Error(`the program at ${program} is already initialised; this spike wants a fresh deployment`);
+if (retry) {
+  const cfg = await accountBytes(l1, config);
+  const matches = (offset, key) => addressBytes(key).every((byte, i) => cfg.data[offset + i] === byte);
+  if (cfg?.owner !== program || cfg.data.length !== 112 || !matches(16, me.address) || !matches(48, me.address) || !matches(80, validator)) {
+    throw new Error("retry requires the initialized example's admin, reporter and validator");
+  }
+  if (await accountBytes(l1, counter) || await accountBytes(l1, tally) || await accountBytes(l1, destination)) throw new Error("test addresses are in use");
+  const current = await accountBytes(er, sponsor);
+  if (current?.owner !== program || current.lamports < 1_000_000n || current.data.slice(24, 32).some(Boolean)) throw new Error("expected an idle, funded sponsor");
+} else if (await accountBytes(l1, config)) throw new Error(`the program at ${program} is already initialised; this spike wants a fresh deployment`);
 
 // 0. Only the upgrade authority inits a fresh deploy.
 if (local) {
@@ -180,7 +198,7 @@ if (local) {
 }
 
 // 1. Delegation on create.
-await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
+if (!retry) await step("Init (delegates the sponsor)", l1, [await ix.init()], me);
 check("sponsor is delegated on L1", (await accountBytes(l1, sponsor))?.owner === DELEGATION_PROGRAM_ID);
 await step("Open (delegates the counter)", l1, [await ix.open()], me);
 check("counter is delegated on L1", (await readCounter(l1))?.owner === DELEGATION_PROGRAM_ID);
@@ -207,55 +225,74 @@ check("count is 3 in the rollup", (await readCounter(er))?.count === 3n);
 await wait(3000);
 check("L1 copy still shows 0 three seconds later (no commit yet)", (await readCounter(l1))?.count === 0n);
 
-// 5. The sponsor pays for commits out of what it holds above its rent, so
-// straight after Init (rent only) a commit is refused, and a refused
-// commit changes nothing.
-const refused = await step("Settle with an unfunded sponsor", er, [ix.settle()], me).then(
-  () => null,
-  (error) => String(error.message).split("\n")[0],
-);
-check("commit is refused while the sponsor holds only rent", /InsufficientFundsForRent/.test(refused ?? ""), refused ?? "it was accepted");
-check("the refused commit left the counter unsettled", (await readCounter(er))?.settled === 0n);
+if (!retry) {
+  // 5. The sponsor pays for commits out of what it holds above its rent, so
+  // straight after Init (rent only) a commit is refused, and a refused
+  // commit changes nothing.
+  const refused = await step("Settle with an unfunded sponsor", er, [ix.settle()], me).then(
+    () => null,
+    (error) => String(error.message).split("\n")[0],
+  );
+  check("commit is refused while the sponsor holds only rent", /InsufficientFundsForRent/.test(refused ?? ""), refused ?? "it was accepted");
+  check("the refused commit left the counter unsettled", (await readCounter(er))?.settled === 0n);
 
-const float = BigInt(o.float);
-const sponsorUnfunded = await lamportsOf(er, sponsor);
-if (local) {
-  // The ephemeral SPL program pays the rent of its one-shot transfer
-  // accounts from a shared pool, which a fresh local validator starts empty.
-  await step("Fund the local rent pool", l1, [transferInstruction(me.address, await topUpRentPoolPda(), 50_000_000)], me);
+  const float = BigInt(o.float);
+  const sponsorUnfunded = await lamportsOf(er, sponsor);
+  if (local) {
+    // The ephemeral SPL program pays the rent of its one-shot transfer
+    // accounts from a shared pool, which a fresh local validator starts empty.
+    await step("Fund the local rent pool", l1, [transferInstruction(me.address, await topUpRentPoolPda(), 50_000_000)], me);
+  }
+  await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, float)], me);
+  const funded = await until("the top-up in the rollup", async () => (await lamportsOf(er, sponsor)) >= sponsorUnfunded + float);
+  check("top-up from L1 reaches the delegated sponsor in the rollup", !funded.timedOut, `${float} lamports in ${funded.ms} ms`);
+
+  // 6. One intent, two accounts: Checkpoint commits the counter and the
+  // sponsor itself (the fee payer) together.
+  await step("Checkpoint (one intent: the counter and the sponsor)", er, [ix.checkpoint()], me);
+  const checkpointed = await until("both on L1", async () => (await readCounter(l1))?.count === 3n && (await sponsorCommits(l1)) === 1n);
+  check("one commit intent carried both accounts to L1 (counter count 3, sponsor commits 1)", !checkpointed.timedOut, `${checkpointed.ms} ms`);
 }
-await step("TopUp the sponsor", l1, [await topUp(me.address, sponsor, float)], me);
-const funded = await until("the top-up in the rollup", async () => (await lamportsOf(er, sponsor)) >= sponsorUnfunded + float);
-check("top-up from L1 reaches the delegated sponsor in the rollup", !funded.timedOut, `${float} lamports in ${funded.ms} ms`);
-
-// 6. One intent, two accounts: Checkpoint commits the counter and the
-// sponsor itself (the fee payer) together.
-await step("Checkpoint (one intent: the counter and the sponsor)", er, [ix.checkpoint()], me);
-const checkpointed = await until("both on L1", async () => (await readCounter(l1))?.count === 3n && (await sponsorCommits(l1)) === 1n);
-check("one commit intent carried both accounts to L1 (counter count 3, sponsor commits 1)", !checkpointed.timedOut, `${checkpointed.ms} ms`);
 
 // 7. Commit with a post-commit action.
 const sponsorBeforeCommit = await lamportsOf(er, sponsor);
-await step("Settle (commit + Record action)", er, [ix.settle()], me);
+await step(retry ? "Settle with a missing test tally" : "Settle (commit + Record action)", er, [ix.settle()], me);
 const committed = await until("the commit on L1", async () => (await readCounter(l1))?.settled === 3n);
 check("commit landed on L1 (settled = 3)", !committed.timedOut, `${committed.ms} ms`);
-const recorded = await until("the Record action on L1", async () => (await readTally())?.recorded === 3n, 30_000);
-check("post-commit action ran on L1 (tally.recorded = 3)", !recorded.timedOut, `${recorded.ms} ms after the commit was seen`);
-if (recorded.timedOut) {
-  // The documented behaviour: a dropped action does not undo the commit, and anyone may retry it.
-  await step("Record by hand (the retry path)", l1, [ix.record()], me);
-  check("manual Record after a dropped action works", (await readTally())?.recorded === 3n);
+if (retry) {
+  // A missing destination should affect only Record. Look for a failed L1
+  // transaction separately. Some committers suppress a failed simulation.
+  const failedAction = await until("failed action", async () => {
+    const history = await l1.getSignaturesForAddress(destination, { limit: 5, commitment: "confirmed" }).send();
+    return history.find((entry) => entry.err);
+  }, 12_000);
+  check("the failed Record transaction is visible on Solana", !!failedAction.value);
+  console.log(failedAction.value ? `      failed action on Solana: ${failedAction.value.signature}` : "      no failed action signature visible on Solana");
+  if (failedAction.value) steps.push({ step: "Failed Record", where: "L1", signature: failedAction.value.signature });
+  check("the commit survived without updating the tally", !committed.timedOut && (await readTally())?.records === 0n);
+  if (committed.timedOut) throw new Error("no committed outcome to retry");
+  await step("Retry Record twice in one transaction", l1, [ix.record(), ix.record()], me);
+  const after = await readTally();
+  check("both retries together recorded exactly one outcome", after?.recorded === 3n && after.records === 1n);
+} else {
+  const recorded = await until("the Record action on L1", async () => (await readTally())?.recorded === 3n, 30_000);
+  check("post-commit action ran on L1 (tally.recorded = 3)", !recorded.timedOut, `${recorded.ms} ms after the commit was seen`);
+  if (recorded.timedOut) {
+    // The documented behaviour: a dropped action does not undo the commit, and anyone may retry it.
+    await step("Record by hand (the retry path)", l1, [ix.record()], me);
+    check("manual Record after a dropped action works", (await readTally())?.recorded === 3n);
+  }
+  check("the action ran exactly once", (await readTally())?.records === 1n, `records = ${(await readTally())?.records}`);
+  // The commit and its action reach Solana in the committor's own
+  // transactions, which are version 1: `fetchTx` must still read them.
+  const committed_on_l1 = (await l1.getSignaturesForAddress(tally, { limit: 5 }).send()).filter((entry) => !entry.err);
+  const committorTx = committed_on_l1.length ? await fetchTx(l1, committed_on_l1[0].signature) : null;
+  check("the committor's transaction on Solana can be read", committorTx?.meta, `version ${committorTx?.version}, ${committorTx?.meta?.logMessages?.length ?? 0} log lines`);
+  const asV0 = committed_on_l1.length
+    ? await l1.getTransaction(committed_on_l1[0].signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send().then(() => "returned", (error) => String(error.message).split("\n")[0])
+    : "no transaction";
+  console.log(`      asked for version 0 only, the RPC answers: ${asV0}`);
 }
-check("the action ran exactly once", (await readTally())?.records === 1n, `records = ${(await readTally())?.records}`);
-// The commit and its action reach Solana in the committor's own
-// transactions, which are version 1: `fetchTx` must still read them.
-const committed_on_l1 = (await l1.getSignaturesForAddress(tally, { limit: 5 }).send()).filter((entry) => !entry.err);
-const committorTx = committed_on_l1.length ? await fetchTx(l1, committed_on_l1[0].signature) : null;
-check("the committor's transaction on Solana can be read", committorTx?.meta, `version ${committorTx?.version}, ${committorTx?.meta?.logMessages?.length ?? 0} log lines`);
-const asV0 = committed_on_l1.length
-  ? await l1.getTransaction(committed_on_l1[0].signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send().then(() => "returned", (error) => String(error.message).split("\n")[0])
-  : "no transaction";
-console.log(`      asked for version 0 only, the RPC answers: ${asV0}`);
 console.log(`      commit cost the sponsor ${sponsorBeforeCommit - (await lamportsOf(er, sponsor))} lamports in the rollup`);
 
 // 8. Commit and undelegate, then close on L1.
@@ -274,6 +311,6 @@ check("board is gone from the rollup", (await accountBytes(er, board)) === null)
 console.log(`      closing the board returned ${(await lamportsOf(er, sponsor)) - sponsorBeforeClose} lamports to the sponsor`);
 
 const failed = results.filter((x) => !x.pass);
-if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program, validator, steps, results }, null, 2));
+if (o.out) writeFileSync(o.out, JSON.stringify({ l1: new URL(o.l1).origin, er: new URL(o.er).origin, program, validator, steps, results }, null, 2));
 console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
 process.exit(failed.length ? 1 : 0);

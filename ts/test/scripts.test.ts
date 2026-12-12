@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { attach, banner, createMint, createTokenAccount, customCode, fetchTx, mintTo, options, send } from "../../scripts/lib.mjs";
+import { attach, banner, createMint, createTokenAccount, customCode, devnetOnly, fetchTx, mintTo, options, send } from "../../scripts/lib.mjs";
 import { ATA_PROGRAM_ID, ataPda, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/index.js";
 
 const PROGRAM = address("8hi2DusGxPHnQUH57xNrPMhZESvauFQz8HBexFS5jtxX");
@@ -40,6 +40,15 @@ describe("script helpers", () => {
     banner(options({}, [], {}), "counter", (line: string) => lines.push(line));
     expect(lines.at(-1)).toContain("mode local (no delegation)");
     expect(lines.at(-1)).toContain("dry run: pass --send");
+  });
+
+  it("guards rehearsals and hides credentials in endpoint paths", async () => {
+    const l1 = { getGenesisHash: () => ({ send: async () => "another network" }) } as never;
+    await expect(devnetOnly({ send: true }, l1)).rejects.toThrow("Solana devnet");
+    await devnetOnly({ send: false }, {} as never);
+    const lines: string[] = [];
+    banner(options({}, ["--l1", "https://rpc.invalid/private", "--er", "https://tee.invalid/?token=private"], {}), "demo", (line) => lines.push(line));
+    expect(lines.join("")).not.toContain("private");
   });
 
   it("attaches signers only to the accounts that sign", async () => {
@@ -87,6 +96,21 @@ describe("script helpers", () => {
     );
     return { signers, valid, programs: message.instructions.map((ix) => message.staticAccounts[ix.programAddressIndex]), data: message.instructions.map((ix) => Array.from(ix.data ?? [])) };
   }
+  it("resends identical bytes if the first packet is lost", async () => {
+    const payer = await generateKeyPairSigner();
+    const { rpc, sent } = recordingRpc();
+    const dropped = {
+      ...(rpc as object),
+      getSignatureStatuses: () => ({ send: async () => ({
+        value: [sent.length < 2 ? null : { err: null, confirmationStatus: "confirmed" }],
+      }) }),
+    };
+    const ix = { programAddress: PROGRAM, accounts: [], data: Uint8Array.of(1) };
+    await send({ send: true }, dropped as never, "retry", [ix], payer, [], () => {});
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("creates a mint and mints into a wallet's token account", async () => {
     const [payer, holder] = [await generateKeyPairSigner(), (await generateKeyPairSigner()).address];
     const { rpc, sent, asked } = recordingRpc();

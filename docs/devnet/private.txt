@@ -1,0 +1,58 @@
+rollup-kit spike 2: sealed account (devnet TEE)
+  L1 https://rpc.magicblock.app/devnet
+  ER https://devnet-tee.magicblock.app
+  mode rollup (validator MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo)
+  SENDING
+  program 5MZfDNrcG2RkQ4y5zUDidKBmNLD6m2sBmL8oBmzzFXMs
+  book FjuBxtFHNLhERxREY4fbtThr45vDR1dbD4Q8VjvwKbPk
+  permission 8uu9iDNHzK1esrwdEoC3GHbjx4287H5J2qNv65s5ACTn
+Verified Solana devnet, TEE identity and permission program. Book rent 679800 lamports, plus 22400 sponsor lamports, delegation and fees.
+Executable program, unused book and permission addresses on devnet.
+PASS  two independent wallets get tokens by signing challenges
+L1 Init (delegates the book): 5Xgph3r1fvxV8Ep79dWN64YTvE5QdW6XV73vFefi8kQ5hYGtMLwG8ecskYdiKGcuU83C4PSVXJ6shpWKmgpqwWG in 968 ms, fee 5000
+PASS  book is delegated on L1
+PASS  before Seal both wallets read the empty program-owned book through the door
+      before Seal, a read with no token: 136 bytes returned
+ER Schedule Hydra (3 ticks every 40 slots): 4pC4xzvABbJxMjW6nModdGDgL7WrigrgsBFN5oHV1pwQySFQE2wTnhHm4XXyJPN6S8NhyXLgmHpkcdYqnp3JMmhY in 225 ms, fee 0
+PASS  Hydra owns the scheduled crank
+PASS  the book records the new crank
+PASS  the crank ran three unattended ticks  (1175 ms)
+PASS  the finite crank stopped after three ticks
+ER Cancel (clear the finite crank): 5Zm8iWXNzHCxmbZQw8zsnRcj3CmuDs9TbHtb72DTHr8gn4XdwQxka8zuP2Nb6vfexkg6rqNNtFXQidk9XeVmi3g7 in 168 ms, fee 0
+PASS  cancel cleared the book and crank account
+ER Seal (through the door): 2Hx2qLt5ECo4T1Bu7QuFZTG6XEQF7cyD6Guy2ChTvHHDoiyD24RwKkDK7v81m1A2TXubdeS2M2Faj3kAs1y1FD1c in 225 ms, fee 0
+FAIL  a private permission for this book has only its default member
+private permission was not verified
+
+---
+
+rollup-kit spike 2: sealed account (devnet TEE)
+  L1 https://rpc.magicblock.app/devnet
+  ER https://devnet-tee.magicblock.app
+  mode rollup (validator MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo)
+  SENDING
+  program 5MZfDNrcG2RkQ4y5zUDidKBmNLD6m2sBmL8oBmzzFXMs
+  book FjuBxtFHNLhERxREY4fbtThr45vDR1dbD4Q8VjvwKbPk
+  permission 8uu9iDNHzK1esrwdEoC3GHbjx4287H5J2qNv65s5ACTn
+Verified Solana devnet, TEE identity and permission program. Book rent 679800 lamports, plus 22400 sponsor lamports, delegation and fees.
+Checking a previously sealed book. The two sessions are new.
+PASS  two independent wallets get tokens by signing challenges
+PASS  book is delegated on L1
+SKIP  TEE filtered the permission record. Its member count cannot be inspected.
+PASS  the permission does not exist on L1
+PASS  an outsider cannot read the sealed book  (answered as if the account did not exist)
+PASS  a second fresh wallet cannot read the book  (answered as if the account did not exist)
+PASS  a read with no token gets nothing  (answered as if the account did not exist)
+ER PlaceBid 700 by the outsider (through the door): 4muXy9LS3WPUAZzFGaGkWKVXVbkZdhK979td1ynPKqFaxqUj7cW65dm1TZptDffesRdEY21VAgTrVgnZEe4ey8nm in 180 ms, fee 0
+PASS  the TEE confirmed the outsider's PlaceBid without an execution error
+      The TEE has no operator read port. Exact post-bid contents cannot be independently checked.
+PASS  and the outsider still cannot read it  (answered as if the account did not exist)
+PASS  the second wallet cannot read the book after the bid
+      the bidder reading their own transaction: 0 instructions (bid amount not present), 0 account keys, 0 log lines, 0 balances
+PASS  another wallet cannot read the bid amount from the transaction  (0 instructions (bid amount not present), 0 account keys, 0 log lines, 0 balances)
+PASS  nor can a caller with no token  (0 instructions (bid amount not present), 0 account keys, 0 log lines, 0 balances)
+PASS  another wallet cannot list the book's transactions  (0 signatures)
+      another wallet listing the bidder's transactions: 1 signatures
+PASS  the final L1 read still has no bid
+
+13 of 13 checks passed

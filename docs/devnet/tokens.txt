@@ -1,0 +1,61 @@
+rollup-kit spike 3: ephemeral token accounts (devnet TEE)
+  L1 https://rpc.magicblock.app/devnet
+  ER https://devnet-tee.magicblock.app
+  mode rollup (validator MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo)
+  SENDING
+Verified Solana devnet genesis, TEE identity and required L1 programs.
+TEE authenticated before mint creation. Disposable devnet tokens only.
+      mint GLNX8ZZgQbU3c4XegKTiPADNsR9eSz6vYUjNwMkfWLpN, Alice 4tb8XkhZyCD4zQs8xPYtdnTqfq32PDxZ6xJVbUSu91KP, custodian 73mr2FkofJPZhXBzN92xpyGdZwYNeD2crPf39wkFZVTL
+L1 InitializeGlobalVault: not confirmed after 30 s (WFH317v35fkFwKaFDyg3rV5guXpT8GkmdSgfmnuMhPr1dXnLHnGm6Y6Wkk2q8AmW2XMjZq8oS64LAiYYYkt2KEW)
+
+---
+
+rollup-kit spike 3: ephemeral token accounts (devnet TEE)
+  L1 https://rpc.magicblock.app/devnet
+  ER https://devnet-tee.magicblock.app
+  mode rollup (validator MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo)
+  SENDING
+Verified Solana devnet genesis, TEE identity and required L1 programs.
+TEE authenticated before mint creation. Disposable devnet tokens only.
+      mint GLNX8ZZgQbU3c4XegKTiPADNsR9eSz6vYUjNwMkfWLpN, Alice 4tb8XkhZyCD4zQs8xPYtdnTqfq32PDxZ6xJVbUSu91KP, custodian 73mr2FkofJPZhXBzN92xpyGdZwYNeD2crPf39wkFZVTL
+Verified the untouched test mint and both associated accounts. Resuming at InitializeGlobalVault.
+L1 InitializeGlobalVault: 44xGJBhqkBV5qgKG3GNUPzyU2M9BhJFciupJdSoBGAkg2Fdi1HYjiw5XiLrUo6Yne7hdhhjE1WLxdH9cRd9rKpjG in 1480 ms, fee 5000
+PASS  the vault is 65 bytes: its mint, its token account (the vault's associated one), its bump  (65 bytes, owner SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2)
+L1 InitializeEphemeralAta for Alice: 3WEetwSbf4WpuJuoYL5VujA2Mr8L1A6K83PgabPXnN8xAAcoAi7B3V3weW3PEkXxnA6xYPHt2wr48LKMNHmBfdBW in 2496 ms, fee 5000
+L1 OpenTokenAccount (the custodian's eata, by CPI): 61hPHJJ2YrvqriqJ1oGm4tWuf2NsjAv9QXA9kUMeUCU75TWxBnkekgoWzTFCsUUWwq7zhYxMrj3jVTnScr1N7AbJ in 1255 ms, fee 5000
+PASS  Alice's eata is 80 bytes: its owner, the mint, amount 0, its bump at byte 72  (80 bytes)
+PASS  the custodian's eata is 80 bytes: its owner, the mint, amount 0, its bump at byte 72  (80 bytes)
+L1 Deposit 300 and 200, delegate both atomically: 3LqYKqm2j3UuSExAKEodc5E9GkfbsPxjs19idh364wV5GaTguLziYXzz2HE98xE2qZ4XHBfNNCcUK8KoZ963x1F7 in 1933 ms, fee 5000
+PASS  the vault holds 500 and Alice's account 500
+PASS  both eatas are delegated on Solana
+FAIL  the rollup shows 300 at Alice's token account and 200 at the custodian's  (after 75000 ms)
+TEE balances did not match deposits; transfer skipped
+
+---
+
+rollup-kit spike 3: ephemeral token accounts (devnet TEE)
+  L1 https://rpc.magicblock.app/devnet
+  ER https://devnet-tee.magicblock.app
+  mode rollup (validator MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo)
+  SENDING
+Verified Solana devnet genesis, TEE identity and required L1 programs.
+TEE authenticated before mint creation. Disposable devnet tokens only.
+      mint GLNX8ZZgQbU3c4XegKTiPADNsR9eSz6vYUjNwMkfWLpN, Alice 4tb8XkhZyCD4zQs8xPYtdnTqfq32PDxZ6xJVbUSu91KP, custodian 73mr2FkofJPZhXBzN92xpyGdZwYNeD2crPf39wkFZVTL
+Both test accounts are delegated. Checking rollup balances before transfer.
+PASS  both eatas are delegated on Solana
+PASS  the rollup shows 300 in the wallet and 200 in custody before transfer  (after 517 ms)
+ER transfer 120 from Alice to the custodian (through the door): 5NZwPoVNdkZpUfQ6NTmLtexUMngg9qUN9pjGosgQZxhe8w9ReFYLdA94VNX2squ54bWJUeqxg3jPCec3NpLbYc9m in 167 ms, fee 0
+PASS  after the transfer the TEE shows 180 in the wallet
+PASS  both Solana eatas remain delegated and the wallet balances are unchanged
+ER ReleaseTokenAccount (the custodian signs by CPI): kN4oniPNc1bXp9ayCgd87Ba45YG9F8VTySPBZzajq4dLStbJPHopR1jfbLz9VLHP3vduM1JuRwaamKgiUnVCjUr in 192 ms, fee 0
+ER UndelegateEphemeralAta (Alice's): Q7NqPCiFbGG9Mb5kHnYjB1YjjKy4VsP6MuWAPB4E65wBbW9KqsKwtdrFycQEvzQD5Xn4BxkpMni67ph9ZjbzLmY in 176 ms, fee 0
+PASS  both eatas are the token program's again on Solana, holding 180 and 320  (after 3179 ms)
+L1 WithdrawSplTokens 180 (Alice, owner first): zk82B8KKoH7eJ2nczfGscghRav2A8NmyEbqwU5wfNheh268tPZziCaGB9mHaK1TZQemNaWxvNkhjfises1a2uLx in 1618 ms, fee 5000
+L1 WithdrawTokens 320 (the custodian signs by CPI): 2mazMdQx5tFXZN37eRUPFKLSwUwZYVM9j9XRhXUiYUtPJKMv1FQWgvWsGFDNL5pHJE6DcVxtd2TVz9mombGPuNfQ in 1201 ms, fee 5000
+PASS  Alice holds 680, the custodian's account 320, the vault 0: all 1,000 accounted for  (680000000, 320000000, 0)
+PASS  both eatas are empty
+L1 CloseEphemeralAta (Alice's, empty): 5ywrvfmemfP6uHuSR7QdPyfoRaiH5pQhv6Ywk8d4AbETK181nUhkbqRfQBRwWQ5bdwL1FKj95GzNZajFPoz786fd in 2047 ms, fee 5000
+L1 CloseTokenAccount (the custodian's, by CPI): 5psTKfJUKL3Y2D9duozPHoMXE1QRpByYSutabsKYnFX34vnEowAfysg1WLmwrTK2CozR4nrF6XfrVSpSnkYVv4T9 in 1738 ms, fee 5000
+PASS  both eatas are closed and their rent paid to the recipient the owners named  (2895360 lamports, expected 2895360, fees 10000)
+
+8 of 8 checks passed

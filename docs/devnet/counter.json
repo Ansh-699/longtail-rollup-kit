@@ -1,0 +1,180 @@
+{
+  "l1": "https://rpc.magicblock.app/devnet",
+  "er": "https://devnet-as.magicblock.app",
+  "program": "BZi6JV5uuShZEYMFjwoU9b1sBcAweGzS7cPafVbqFgSP",
+  "validator": "MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57",
+  "steps": [
+    {
+      "step": "Init (delegates the sponsor)",
+      "where": "L1",
+      "signature": "5pjUdBVbwSQhkqghJTXVvNjUDP4aLVTNTmYzGdvR8x5zvbCHHndwcpXbgMmnLUgiWkN4dghoc5kAL6BUrcfH3bkp",
+      "ms": 1008,
+      "fee": 5000
+    },
+    {
+      "step": "Open (delegates the counter)",
+      "where": "L1",
+      "signature": "5zcvB2985ykpmKNxqCYvV3NyZaf2ay8bZdaL9MWSzZn4JKZG74dD5StzunwZsLhKdPVMTTi1VhBp2QdeNx3uKr3X",
+      "ms": 1202,
+      "fee": 5000
+    },
+    {
+      "step": "InitBoard (ephemeral)",
+      "where": "ER",
+      "signature": "5FRQcWpD3xVgg5no8pbKB4jXNdFRt3L9ed71g7Ayzw2rmjnh1LNLBrC4xvuKcvq24EF75Rqozq9NhQgK5KPzfgyM",
+      "ms": 220,
+      "fee": 0
+    },
+    {
+      "step": "PostReference + Bump 3",
+      "where": "ER",
+      "signature": "2hAgMTnMf64iDH6bXQz5frCW8tG7ijRh1JmEmDrEERrxiKamJkC8PDtXTNZWRsAdKPtzXUnckpJYxGkg6TfDWFqo",
+      "ms": 189,
+      "fee": 0
+    },
+    {
+      "step": "TopUp the sponsor",
+      "where": "L1",
+      "signature": "5tUhh1u4uimHFjdNrvo9HdKLVQdCDoC3rnHGFAxA81FniXBmJFt7eeAqViEZ3Ys76CrcvkDbLN4ymjZcQBRADtLS",
+      "ms": 2177,
+      "fee": 5000
+    },
+    {
+      "step": "Checkpoint (one intent: the counter and the sponsor)",
+      "where": "ER",
+      "signature": "qck31ZanKKvkfG3j8QPcmH5k5bZQuwHpp8Mgj8LJ1Jfn6ERjnUpGj7ECNY9FtXniTVY8jg8cT7K4ry3a1yebbKF",
+      "ms": 183,
+      "fee": 0
+    },
+    {
+      "step": "Settle (commit + Record action)",
+      "where": "ER",
+      "signature": "4By7CjzKLNY4oyDD5PcArMkHNoTNbCvqLatqPmd73PFvw8pTbxkbBgAqCZCk6B1gTTuKCwhESST7BZSCzV71QKxt",
+      "ms": 177,
+      "fee": 0
+    },
+    {
+      "step": "Release (commit + undelegate)",
+      "where": "ER",
+      "signature": "5nmbZgmNRYMSQSYY1WeVh5XZiERMBqeKm1k5HQtAqf9M5Dqvg96XQXLJtKLuebD4D1kq4cWo2XAzcmGqMvH1pKgJ",
+      "ms": 1718,
+      "fee": 0
+    },
+    {
+      "step": "Close",
+      "where": "L1",
+      "signature": "337jubZL5tDuDsLBhLjtkghSUBnhbBCKWW8C2YeaP9wfpL9Z6opX6yvLSU5aK2YeJEqRzeModqXQAFjpitGVpbVq",
+      "ms": 1329,
+      "fee": 5000
+    },
+    {
+      "step": "CloseBoard",
+      "where": "ER",
+      "signature": "3j9kU7KEWd2JXk4PXXgJCCDkx4mo1cYtawcMQSj1Kbes5khwwHzHXoYeC9C2W8fyrLc8nk29GbLkJpZFugda7avU",
+      "ms": 187,
+      "fee": 0
+    }
+  ],
+  "results": [
+    {
+      "check": "sponsor is delegated on L1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "counter is delegated on L1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "tally stays with the program on L1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "rollup sees the delegated counter as the program's",
+      "pass": true,
+      "detail": "297 ms"
+    },
+    {
+      "check": "board exists in the rollup, owned by the program",
+      "pass": true,
+      "detail": "48 bytes"
+    },
+    {
+      "check": "board does not exist on L1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "the sponsor keeps the board's nonce, and the board is found from it",
+      "pass": true,
+      "detail": "714d11491e1722a9"
+    },
+    {
+      "check": "count is 3 in the rollup",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "L1 copy still shows 0 three seconds later (no commit yet)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "commit is refused while the sponsor holds only rent",
+      "pass": true,
+      "detail": "ER Settle with an unfunded sponsor failed: {\"InsufficientFundsForRent\":{\"account_index\":3}}"
+    },
+    {
+      "check": "the refused commit left the counter unsettled",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "top-up from L1 reaches the delegated sponsor in the rollup",
+      "pass": true,
+      "detail": "10000000 lamports in 96 ms"
+    },
+    {
+      "check": "one commit intent carried both accounts to L1 (counter count 3, sponsor commits 1)",
+      "pass": true,
+      "detail": "1204 ms"
+    },
+    {
+      "check": "commit landed on L1 (settled = 3)",
+      "pass": true,
+      "detail": "166 ms"
+    },
+    {
+      "check": "post-commit action ran on L1 (tally.recorded = 3)",
+      "pass": true,
+      "detail": "393 ms after the commit was seen"
+    },
+    {
+      "check": "the action ran exactly once",
+      "pass": true,
+      "detail": "records = 1"
+    },
+    {
+      "check": "the committor's transaction on Solana can be read",
+      "pass": true,
+      "detail": "version 1, 9 log lines"
+    },
+    {
+      "check": "counter is the program's again on L1",
+      "pass": true,
+      "detail": "907 ms"
+    },
+    {
+      "check": "counter and tally are closed on L1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "board is gone from the rollup",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}
