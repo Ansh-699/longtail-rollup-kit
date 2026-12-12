@@ -8,8 +8,6 @@ description = "Off-chain half of rollup-kit: a CoinGecko client with a call budg
 
 [features]
 default = []
-# Reserved for the CoinGecko WebSocket client. Not built: it needs a paid
-# key to test against. Enabling the feature adds nothing yet.
 ws = []
 
 # Same dependency set as the Equinox market maker this was lifted from.

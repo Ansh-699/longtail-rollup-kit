@@ -98,6 +98,7 @@ impl Budget {
         };
         let read = |name: &str, default: u64| -> Result<u64> {
             match std::env::var(name) {
+                Ok(text) if text.trim().is_empty() => Ok(default),
                 Ok(text) => match text.trim().parse() {
                     Ok(value) => Ok(value),
                     Err(_) => bail!("{name} must be a whole number, not {text:?}"),

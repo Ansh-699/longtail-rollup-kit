@@ -15,7 +15,7 @@ use axum::{
     Json, Router,
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use feed_kit::rpc::{door_login, door_rpc};
+use feed_kit::rpc::{door_login, door_login_with, door_rpc};
 use feed_kit::solana::{b58, pubkey, Keypair};
 use serde_json::{json, Value};
 
@@ -86,6 +86,23 @@ async fn a_wallet_logs_in_by_signing_the_challenge_and_reads_with_its_token() {
     assert_eq!(rpc.url(), format!("{door}/?token=tok-1"));
     assert_eq!(rpc.call("getHealth", json!([])).await.unwrap(), "ok");
     assert_eq!(queries.lock().unwrap().as_slice(), ["token=tok-1"]);
+}
+
+#[tokio::test]
+async fn a_remote_signer_can_accept_or_refuse_the_challenge() {
+    let (door, _) = mock_door().await;
+    let key = Keypair::from_seed(&[5; 32]);
+    let token = door_login_with(&door, &key.pubkey(), async |text| {
+        assert_eq!(text, CHALLENGE);
+        Ok(key.sign_message(text.as_bytes()))
+    })
+    .await
+    .unwrap();
+    assert_eq!(token, "tok-1");
+    let error = door_login_with(&door, &key.pubkey(), async |_| anyhow::bail!("refused"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "refused");
 }
 
 #[tokio::test]

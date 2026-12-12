@@ -42,6 +42,7 @@ impl ReporterConfig {
     pub fn from_env(scale: f64, caps: Caps) -> Result<Self> {
         let read = |name: &str, default: u64| -> Result<u64> {
             match std::env::var(name) {
+                Ok(text) if text.trim().is_empty() => Ok(default),
                 Ok(text) => text
                     .trim()
                     .parse()

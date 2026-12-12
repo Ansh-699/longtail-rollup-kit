@@ -13,8 +13,7 @@
 //! * [`solana`], [`rpc`], [`topup`]: signing, JSON-RPC and the delegated
 //!   fee payer top-up, lifted from the Equinox market maker.
 //!
-//! The `ws` cargo feature is reserved for CoinGecko's WebSocket stream and
-//! is **not built**: it needs a paid key to test against.
+//! Enable `ws` for CoinGecko CGSimplePrice streaming.
 
 pub mod budget;
 pub mod cache;
@@ -25,6 +24,8 @@ pub mod reporter;
 pub mod rpc;
 pub mod solana;
 pub mod status;
+#[cfg(feature = "ws")]
+mod stream;
 pub mod topup;
 
 /// Unix time in seconds.

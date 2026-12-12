@@ -38,7 +38,9 @@ pub fn index_target(reading: &Reading, now_s: u64, max_age_s: u64) -> Result<(f6
         bail!("source degraded: {}", reading.reasons.join("; "));
     }
     let as_of = reading.as_of.ok_or_else(|| anyhow!("source has no asOf"))?;
-    let age = now_s.saturating_sub(as_of);
+    let age = now_s
+        .checked_sub(as_of)
+        .ok_or_else(|| anyhow!("source timestamp is in the future"))?;
     if age > max_age_s {
         bail!("source is {age} s old (limit {max_age_s} s)");
     }
@@ -168,6 +170,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("601 s old"));
+        assert!(index_target(&reading(false, Some(now + 1)), now, 600).is_err());
         assert!(index_target(&reading(false, None), now, 600).is_err());
         assert!(index_target(
             &Reading {

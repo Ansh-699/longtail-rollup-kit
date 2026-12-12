@@ -2,6 +2,7 @@
 //! `signatureSubscribe` into "processed" push timestamps.
 
 use std::collections::HashMap;
+use std::ops::AsyncFnOnce;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,11 +23,24 @@ use crate::solana::{b58, Keypair, Pubkey};
 /// `<door>/?token=<token>` ([`door_rpc`]). The same login as `login` in
 /// `scripts/lib.mjs`.
 pub async fn door_login(door: &str, key: &Keypair) -> Result<String> {
+    door_login_with(door, &key.pubkey(), async |text| {
+        Ok(key.sign_message(text.as_bytes()))
+    })
+    .await
+}
+
+/// Same login for a remote wallet. The signer can inspect the challenge
+/// and refuse it without issuing a login request.
+pub async fn door_login_with(
+    door: &str,
+    address: &Pubkey,
+    sign: impl AsyncFnOnce(&str) -> Result<[u8; 64]>,
+) -> Result<String> {
     let door = door.trim_end_matches('/');
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;
-    let me = b58(&key.pubkey());
+    let me = b58(address);
     let challenge: Value = http
         .get(format!("{door}/auth/challenge"))
         .query(&[("pubkey", &me)])
@@ -39,7 +53,7 @@ pub async fn door_login(door: &str, key: &Keypair) -> Result<String> {
     let text = challenge["challenge"]
         .as_str()
         .ok_or_else(|| anyhow!("the door sent no challenge: {challenge}"))?;
-    let signature = b58(&key.sign_message(text.as_bytes()));
+    let signature = b58(&sign(text).await?);
     let response = http
         .post(format!("{door}/auth/login"))
         .json(&json!({"pubkey": me, "challenge": text, "signature": signature}))

@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_INCREMENTAL: "0"
+      REQUIRE_REAL_DLP: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -42,15 +43,17 @@ jobs:
           cargo test -p rollup-kit
           cargo test -p rollup-kit --features per
           cargo test -p rollup-kit-test
-          cargo test -p feed-kit
+          cargo test -p feed-kit --features ws
 
       - name: Build the examples for SBF
         run: |
           cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
           cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
-      # The real delegation program is not fetched here, so the two tests
-      # that need it print a notice and pass; the mock runs the same checks.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global @magicblock-labs/ephemeral-validator@2.0.3
       - name: LiteSVM tests against the built programs
         run: |
           cargo test -p counter --features runtime-tests
