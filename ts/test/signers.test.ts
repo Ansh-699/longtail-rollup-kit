@@ -5,6 +5,7 @@ import {
   actor,
   buildTransaction,
   createSession,
+  embeddedSolanaWallet,
   keyPairSigner,
   METHOD_NOT_FOUND,
   mobileWalletSender,
@@ -44,6 +45,16 @@ describe("signer adapters", () => {
     // A key that has no part in the transaction cannot sign it.
     const outsider = await generateKeyPairSigner();
     await expect(keyPairSigner(outsider).signTransaction(unsigned)).rejects.toThrow();
+  });
+
+  it("selects the linked embedded Solana wallet even when an extension exposes the same address", () => {
+    const account = { type: "wallet", address: W, chainType: "solana", walletClientType: "privy" };
+    const embedded = { address: W, standardWallet: { isPrivyWallet: true } };
+    const others = [{ address: W, standardWallet: {} }, { ...embedded, address: "previous" }];
+    expect(embeddedSolanaWallet([account], [...others, embedded])).toBe(embedded);
+    expect(embeddedSolanaWallet([account], others)).toBeUndefined();
+    expect(embeddedSolanaWallet([{ ...account, chainType: "ethereum" }], [embedded])).toBeUndefined();
+    expect(embeddedSolanaWallet(undefined, [embedded])).toBeUndefined();
   });
 
   it("Privy: signs with the given wallet and chain, and has no address without one", async () => {

@@ -32,6 +32,19 @@ export function keyPairSigner(signer: KeyPairSigner): SigningWallet {
 /** `signTransaction` of `useSignTransaction()` from `@privy-io/react-auth/solana`. */
 export type PrivySignTransaction<W> = (input: { transaction: Uint8Array; wallet: W; chain?: SolanaChain }) => Promise<{ signedTransaction: Uint8Array }>;
 
+type LinkedAccount = { type: string; address?: string; chainType?: string; walletClientType?: string };
+
+/** An extension may be first, or expose the same address as the embedded wallet. */
+export function embeddedSolanaWallet<W extends { address: string; standardWallet: object }>(
+  linked: readonly LinkedAccount[] | undefined,
+  wallets: readonly W[],
+): W | undefined {
+  const account = linked?.find(a => a.type === "wallet" && a.chainType === "solana" && a.walletClientType === "privy");
+  if (!account?.address) return undefined;
+  return wallets.find(w => w.address === account.address && w.standardWallet &&
+    "isPrivyWallet" in w.standardWallet && w.standardWallet.isPrivyWallet === true);
+}
+
 /** A Privy wallet (embedded or connected): `sign` is Privy's hook function, `wallet` the Privy wallet object. */
 export function privySigner<W extends { address: string }>(sign: PrivySignTransaction<W>, wallet: W | null | undefined): SigningWallet {
   if (!wallet) return noSigner;
