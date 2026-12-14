@@ -88,6 +88,54 @@ impl Keypair {
         }
     }
 
+    /// A `solana-keygen` file. On Unix the file must be readable by its
+    /// owner only: a key that the group or others can read is refused.
+    pub fn from_file(path: &std::path::Path) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .map_err(|e| anyhow!("cannot read key file {}: {e}", path.display()))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                bail!(
+                    "key file {} is readable by group or others (mode {:o}): chmod 600",
+                    path.display(),
+                    mode & 0o777
+                );
+            }
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow!("cannot read key file {}: {e}", path.display()))?;
+        Self::from_json(&text).map_err(|e| anyhow!("key file {}: {e}", path.display()))
+    }
+
+    /// The key a service runs as. `<ROLE>_KEYPAIR_FILE` names a key file
+    /// (hosted services); `<ROLE>_KEYPAIR_JSON` holds the JSON itself (tests
+    /// and local runs). Setting both is an error; `None` when neither is
+    /// set. A blank value counts as unset. `var` is the caller's way of
+    /// reading its environment.
+    pub fn for_role(role: &str, var: impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
+        let read = |suffix: &str| {
+            let name = format!("{role}_KEYPAIR_{suffix}");
+            let value = var(&name).filter(|v| !v.trim().is_empty());
+            (name, value)
+        };
+        let (file_name, file) = read("FILE");
+        let (json_name, json) = read("JSON");
+        match (file, json) {
+            (Some(_), Some(_)) => bail!("set {file_name} or {json_name}, not both"),
+            (Some(path), None) => Self::from_file(std::path::Path::new(path.trim()))
+                .map(Some)
+                .map_err(|e| anyhow!("{file_name}: {e}")),
+            (None, Some(json)) => Self::from_json(&json)
+                .map(Some)
+                .map_err(|e| anyhow!("{json_name}: {e}")),
+            (None, None) => Ok(None),
+        }
+    }
+
     pub fn pubkey(&self) -> Pubkey {
         self.signing.verifying_key().to_bytes()
     }
@@ -240,6 +288,94 @@ mod tests {
         assert!(public.verify(&[0x73], &signature).is_err());
         let other = VerifyingKey::from_bytes(&Keypair::from_seed(&[1; 32]).pubkey()).unwrap();
         assert!(other.verify(&[0x72], &signature).is_err());
+    }
+
+    fn key_json(seed: u8) -> String {
+        let bytes = SigningKey::from_bytes(&[seed; 32]).to_keypair_bytes();
+        serde_json::to_string(&bytes.to_vec()).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn key_file(name: &str, seed: u8, mode: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("feed-kit-{}-{name}.json", std::process::id()));
+        std::fs::write(&path, key_json(seed)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_role_reads_its_key_from_one_variable_only() {
+        let json = key_json(7);
+        let expected = Keypair::from_seed(&[7; 32]).pubkey();
+        let only_json = |name: &str| (name == "REPORTER_KEYPAIR_JSON").then(|| json.clone());
+        assert_eq!(
+            Keypair::for_role("REPORTER", only_json)
+                .unwrap()
+                .unwrap()
+                .pubkey(),
+            expected
+        );
+        // Another role sees nothing, and a blank value counts as unset.
+        assert!(Keypair::for_role("KEEPER", only_json).unwrap().is_none());
+        assert!(Keypair::for_role("REPORTER", |_| Some("  ".into()))
+            .unwrap()
+            .is_none());
+        // Both set is refused, naming the two variables.
+        let error = Keypair::for_role("REPORTER", |_| Some(json.clone()))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("REPORTER_KEYPAIR_FILE") && error.contains("REPORTER_KEYPAIR_JSON"),
+            "{error}"
+        );
+        // A bad value names its variable and never echoes the value.
+        let error = Keypair::for_role("REPORTER", |name| {
+            name.ends_with("_JSON").then(|| "[1,2,3]".to_string())
+        })
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            error.starts_with("REPORTER_KEYPAIR_JSON:") && !error.contains("[1,2,3]"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_must_be_private_to_its_owner() {
+        let private = key_file("private", 8, 0o600);
+        let path = private.to_str().unwrap().to_string();
+        let from_file = |name: &str| (name == "KEEPER_KEYPAIR_FILE").then(|| path.clone());
+        assert_eq!(
+            Keypair::for_role("KEEPER", from_file)
+                .unwrap()
+                .unwrap()
+                .pubkey(),
+            Keypair::from_seed(&[8; 32]).pubkey()
+        );
+        for mode in [0o640, 0o604, 0o644] {
+            let shared = key_file("shared", 8, mode);
+            let error = Keypair::from_file(&shared).err().unwrap().to_string();
+            assert!(
+                error.contains("readable by group or others"),
+                "{mode:o}: {error}"
+            );
+            std::fs::remove_file(shared).unwrap();
+        }
+        std::fs::remove_file(&private).unwrap();
+        // A missing file is an error that names the variable.
+        let error = Keypair::for_role("KEEPER", from_file)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.starts_with("KEEPER_KEYPAIR_FILE: cannot read key file"),
+            "{error}"
+        );
     }
 
     #[test]
