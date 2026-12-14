@@ -86,6 +86,8 @@ pub struct Rpc {
     url: String,
     /// Where `send_transaction` retries when `url` refuses (e.g. a public RPC's 429).
     fallback: Option<String>,
+    /// Whether `send_transaction` asks the RPC to simulate first.
+    preflight: bool,
 }
 
 impl Rpc {
@@ -104,7 +106,17 @@ impl Rpc {
             http,
             url: url.to_string(),
             fallback: None,
+            preflight: false,
         })
+    }
+
+    /// A sender for a ledger where a failed transaction still pays its fee
+    /// (Solana itself): the RPC simulates first and refuses what would
+    /// fail, so a retry loop cannot burn the payer. Leave it off for a
+    /// rollup, where fees are zero and the simulation is one more round trip.
+    pub fn with_preflight(mut self) -> Self {
+        self.preflight = true;
+        self
     }
 
     /// A sender that retries a refused send once on `fallback` (when it differs).
@@ -211,7 +223,11 @@ impl Rpc {
     }
 
     pub async fn send_transaction(&self, wire: &[u8]) -> Result<String> {
-        let params = json!([B64.encode(wire), { "encoding": "base64", "skipPreflight": true, "maxRetries": 0 }]);
+        let params = if self.preflight {
+            json!([B64.encode(wire), { "encoding": "base64", "skipPreflight": false, "preflightCommitment": "confirmed", "maxRetries": 0 }])
+        } else {
+            json!([B64.encode(wire), { "encoding": "base64", "skipPreflight": true, "maxRetries": 0 }])
+        };
         let result = match (
             self.call("sendTransaction", params.clone()).await,
             &self.fallback,
@@ -442,6 +458,47 @@ mod tests {
                 .unwrap(),
             "sig"
         );
+    }
+
+    /// Answers "sig" and remembers the options of the last `sendTransaction`.
+    async fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Value>>) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let record = seen.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let record = record.clone();
+                async move {
+                    *record.lock().unwrap() = body["params"][1].clone();
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": "sig" }))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn a_send_is_simulated_first_only_where_failures_cost_a_fee() {
+        let (url, seen) = recording_server().await;
+        Rpc::new(&url)
+            .unwrap()
+            .send_transaction(&[1])
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap()["skipPreflight"], json!(true));
+        Rpc::new(&url)
+            .unwrap()
+            .with_preflight()
+            .send_transaction(&[1])
+            .await
+            .unwrap();
+        let options = seen.lock().unwrap().clone();
+        assert_eq!(options["skipPreflight"], json!(false));
+        assert_eq!(options["preflightCommitment"], json!("confirmed"));
+        assert_eq!(options["maxRetries"], json!(0));
     }
 
     #[tokio::test]
