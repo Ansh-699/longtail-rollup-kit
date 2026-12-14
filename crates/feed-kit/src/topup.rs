@@ -129,7 +129,8 @@ impl TopUp {
         Ok(Self {
             rollup: Rpc::new(rollup_url)?,
             l1: Rpc::new(l1_url)?,
-            sender: Rpc::new(send_url)?.with_fallback(l1_url),
+            // A top-up is paid on Solana: one that would fail is refused, not landed.
+            sender: Rpc::new(send_url)?.with_fallback(l1_url).with_preflight(),
             key,
             account,
             label,
