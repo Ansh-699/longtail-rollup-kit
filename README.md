@@ -28,9 +28,9 @@ On 12 Dec 2026 both examples ran on Solana devnet and hosted MagicBlock validato
 | A Hydra crank fires a scheduled instruction on its own, once an interval from one interval after it is made, and stops after its runs; a program cancels its crank and gets the rent back; only the crank can send that instruction; a wallet cannot pay for randomness inside the rollup | `LOCAL_ROLLUP_CRANKER=1 scripts/local-rollup.sh ... -- node scripts/spike-cranks.mjs ... --send`: 16 of 16 checks on 11 Dec 2026 against MagicBlock's local rollup, Hydra crank runner and VRF oracles |
 | A stranger can delegate anyone's eata, balance and all, to a validator nobody runs, and give anyone's eata a permission (flag 0), whether it is on Solana or delegated; an eata deposited and delegated in one transaction leaves no window | `cargo test -p sealed --features runtime-tests --test espl_deployed`: 4 tests (and a fifth for the close's layout) in LiteSVM with the eSPL, delegation and permission programs of the validator package 2.0.3 (`ESPL_SO`, `DLP_SO`, `PERMISSION_SO` take other builds) |
 | Ephemeral token accounts: a vault, an eata each for a wallet and a program's custodian PDA, deposits, delegation, a transfer inside the rollup, undelegation by the owner only, withdrawal, closing the empty eatas; the deployed sizes (eata 80 bytes, vault 65) and the three builders the official crate gets wrong | `LOCAL_ROLLUP_PRIVATE=1 scripts/local-rollup.sh ... -- node scripts/spike-espl.mjs ... --send`: 15 of 15 checks on 11 Dec 2026, the wallet through `rollup-kit-web`, the custodian through `per::spl` by CPI |
-| feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 tests |
-| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint, the top-up's in-flight check, the private rollup's door login | `cargo test -p feed-kit`: 63 tests (39 unit, 22 client, 2 door), HTTP ones against local mock servers; the door login also against MagicBlock's door on a local private rollup (`-- --ignored`, 11 Dec 2026) |
-| The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 64 tests, run once on each version, 7 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
+| feed-kit's CoinGecko decoders for pools, pool composition, tokens and candles read the real responses | `cargo test -p feed-kit --test live -- --ignored` with a paid key: 3 of its 9 tests (`token_pools_then_pools_multi_with_composition`, `tokens_multi`, `pool_candles`) |
+| feed-kit's client, budget, cache, reporter decisions and loop, status endpoint, the top-up's in-flight check, the private rollup's door login | `cargo test -p feed-kit`: 68 tests (43 unit, 22 client, 3 door), HTTP ones against local mock servers; the door login also against MagicBlock's door on a local private rollup (`-- --ignored`, 11 Dec 2026) |
+| The TypeScript client reproduces the Rust side byte for byte, on `@solana/kit` 8.6.0 and 5.5.1 | `pnpm test`: 67 tests, run once on each version, 9 of them against `ts/fixtures/kit.json`, which a LiteSVM run writes; `pnpm typecheck` on both |
 | The security checks are tested, not just present | 45 one-line mutations of the kit and the counter (drop a check, flip a flag); 44 made a test fail. The survivor changes the action compute budget, a parameter the tests take from the same constant. Round 4: 6 of `require_upgrade_authority` and 4 of the top-up's in-flight check, all killed. Round 5: 12 of the nonce pattern, the free-address checks and the close builder, and 3 of the launcher's queue, all killed |
 
 Still unverified after the devnet checks
@@ -57,8 +57,10 @@ The mocks caught one real bug while this was written: an instruction that called
 
 ## Setup
 
+Run every command from the repository root. You need Rust (tested with 1.100.0), the Agave CLI for `cargo build-sbf`, Node 24.10 or later, and pnpm 10.34.9, the version `package.json` names. `toolchain/runtime.env` pins Agave 4.2.1 and expects cargo-build-sbf 4.1.0 with platform-tools v1.54. Install it as CI does, `sh -c "$(curl --fail --location --proto '=https' --tlsv1.2 https://release.anza.xyz/v4.2.1/install)"`. The first `cargo build-sbf` downloads its platform-tools.
+
 ```sh
-export CARGO_TARGET_DIR=<shared target directory>   # optional: one directory for every repository that uses the kit
+# export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"   # optional: one target directory for every repository that uses the kit
 export CARGO_INCREMENTAL=0
 export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 
@@ -71,18 +73,19 @@ cargo test -p rollup-kit                              # 9 unit + 17 encoding (11
 cargo test -p rollup-kit-test                         # 12, the harness on itself
 cargo test -p counter --features runtime-tests        # 29 local + 17 rollup + 1 fixtures; needs counter.so
 cargo test -p sealed --features runtime-tests         # 20 + 5 against the deployed eSPL program; needs sealed.so
-cargo test -p feed-kit                                # 39 unit + 22 client + 2 door (+ 1 door, 9 live, ignored)
+cargo test -p feed-kit                                # 43 unit + 22 client + 3 door (+ 1 door, 9 live, ignored)
+# Without the validator package named below, 3 counter and 4 sealed tests skip and count as passed: add -- --nocapture to see "skipped:"
 # REQUIRE_REAL_DLP=1 makes a missing delegation program (or eSPL or permission program) a failure, not a skip
 
 pnpm install        # also builds dist/ (prepare)
-pnpm test           # 64, on @solana/kit 8.6.0 and again on 5.5.1
+pnpm test           # 67, on @solana/kit 8.6.0 and again on 5.5.1
 pnpm typecheck      # against both
 bash scripts/secret-scan.sh
 ```
 
 `cargo build-sbf` writes a program keypair next to each `.so` in `target/deploy`. That directory is gitignored and nothing reads those files: the examples take their id from `build.rs`.
 
-The delegation program binary is not committed. The harness looks for it in `$DLP_SO`, then `target/deploy/dlp.so` of the repository under test, then `target/deploy/dlp.so` of this repository. With network access: `solana program dump DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh target/deploy/dlp.so --url devnet`.
+The delegation program binary is not committed. The harness looks for it in `$DLP_SO`, then `target/deploy/dlp.so` of the repository under test, then `target/deploy/dlp.so` of this repository, then a globally installed `@magicblock-labs/ephemeral-validator` package. Install that package as CI does, `npm install --global @magicblock-labs/ephemeral-validator@2.0.3`: it also carries the eSPL and permission programs the `espl_deployed` tests load (`ESPL_SO` and `PERMISSION_SO` name other builds). Without these programs, 3 counter tests and 4 sealed tests print `skipped:` and count as passed. The test runner hides that line unless you add `-- --nocapture`, for example `cargo test -p sealed --features runtime-tests -- --nocapture`. With network access, the delegation program alone: `solana program dump DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh target/deploy/dlp.so --url devnet`.
 
 After changing anything under `crates/rollup-kit-test/mocks`, run `bash scripts/build-mocks.sh`: the harness embeds the committed binaries in `crates/rollup-kit-test/fixtures`. After changing a layout, an error or an instruction the fixtures cover, run `pnpm generate:fixtures`.
 
@@ -384,7 +387,7 @@ A program built on the kit keeps three kinds of account. Mainnet-only accounts h
 
 CoinGecko's terms forbid keeping API data beyond a 24 hour cache. The kit is built around that: responses live in memory only (`cache` cannot hold anything longer than 24 hours and nothing is written to disk), reference values belong in ephemeral rollup accounts, which are overwritten each tick and cannot be committed, and mainnet state should hold only what the product itself decided. A reporter that loses its source stops posting instead of restamping old data. Products show "Powered by CoinGecko" wherever the data appears.
 
-Two test fixtures were recorded from the keyless public API (`/simple/price` by Equinox, `/coins/markets` on 9 Dec 2026). The onchain endpoints answered 401 without a key, so their fixtures are hand-written samples and say so in their file names.
+Test fixtures follow the 24 hour rule too, because a committed file outlives any cache. Each `*.sample.json` in `crates/feed-kit/tests/fixtures` is written by hand: the shape of a real response with invented values, such as the id `sample-major` and images on `example.invalid`. `onchain-without-key-401-2026-12-09.json` stands for the 401 error the keyless API gave an `/onchain/...` path on 9 Dec 2026 and holds no market data. Among the tests, only the ignored ones in `crates/feed-kit/tests/live.rs` call the API. They decode the responses as they arrive and write nothing: 8 of the 9 need a key and one calls the keyless API.
 
 ## Layout
 
@@ -513,6 +516,10 @@ A stranger with no role sends 1,000,000 lamports on Solana to an address before 
 | Does funding the address after the account exists matter? | No: the board (0 lamports and 48 bytes in the rollup) took a post, and the crank (223 bytes) ran all 4 of its runs after the stranger funded their addresses |
 | A delegated account's permission? | Still blocked: the address follows from the book, which is public on Solana. Refused with `AddressTaken` |
 
+
+### Long Tail builds
+
+The four companion apps pin this public repository in CI. Clone it as `rollup-kit` beside the product directory. Each app lists its tested revision. [Devnet checks](docs/devnet/README.md) cover the example counter, private book and test token accounts. A successful example alone cannot establish the safety of private custody.
 
 ### Private CI
 

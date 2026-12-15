@@ -13,7 +13,7 @@ The test deployments use Solana devnet genesis `EtWTRABZaYq6iMfeYKouRu166VU2xqa1
 
 [Recovery](recovery.json) passed 15 checks on a second run. The counter committed 3. A [Record action with a missing test tally](https://explorer.solana.com/tx/EN9qMzCPU5tY5wP1eDzg7DjcHWFfePGwn6z2WRpCjyLM6u5n6RJcYRtD2PdC8tsVdSkcmXE1PVDJYu4z7wcCrBu?cluster=devnet) failed in slot 532294897 with 0x6b01. The actual tally still held zero records. [Two retries in one transaction](https://explorer.solana.com/tx/3UyBKToFV7MFtej2GSFmmERQQ2DoEE2GbTcDB5AhiEkTu1rnpkPTmfexPqTkqA9HCrsADgB5vhXkGwgPSLuKn3fu?cluster=devnet) produced one record of 3. The script now uses a fresh test destination on each run and also requires a failed transaction signature.
 
-On a fresh counter deployment, follow the main README, then repeat the command with `--retry-action` to reuse the funded sponsor. Only use a devnet test admin. Omit `--send` for a dry run.
+On a fresh counter deployment, run the devnet command in the header comment of [`scripts/spike-counter.mjs`](../../scripts/spike-counter.mjs). It takes the program id (`--program`), the rollup validator's identity (`--validator`) and the keypair file of the program's upgrade authority (`--keypair`), and spends devnet test SOL from that keypair. Then repeat the command with `--retry-action` to reuse the funded sponsor. Only use a devnet test admin. Omit `--send` for a dry run.
 
 ## Private rollup
 
