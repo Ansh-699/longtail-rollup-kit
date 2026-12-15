@@ -59,29 +59,38 @@ The mocks caught one real bug while this was written: an instruction that called
 
 Run every command from the repository root. You need Rust (tested with 1.100.0), the Agave CLI for `cargo build-sbf`, Node 24.10 or later, and pnpm 10.34.9, the version `package.json` names. `toolchain/runtime.env` pins Agave 4.2.1 and expects cargo-build-sbf 4.1.0 with platform-tools v1.54. Install it as CI does, `sh -c "$(curl --fail --location --proto '=https' --tlsv1.2 https://release.anza.xyz/v4.2.1/install)"`. The first `cargo build-sbf` downloads its platform-tools.
 
+To share one target directory with every repository that uses the kit, first run the optional `export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`. The two `cargo build-sbf` lines build the programs with the same command shape as Equinox. `pnpm install` also builds `dist/` through its `prepare` script.
+
 ```sh
-# export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"   # optional: one target directory for every repository that uses the kit
 export CARGO_INCREMENTAL=0
 export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 
-# Programs (same command shape as Equinox)
 cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 cargo build-sbf --manifest-path examples/sealed/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 
-# Tests
-cargo test -p rollup-kit                              # 9 unit + 17 encoding (11 unit with --features per)
-cargo test -p rollup-kit-test                         # 12, the harness on itself
-cargo test -p counter --features runtime-tests        # 29 local + 17 rollup + 1 fixtures; needs counter.so
-cargo test -p sealed --features runtime-tests         # 20 + 5 against the deployed eSPL program; needs sealed.so
-cargo test -p feed-kit                                # 43 unit + 22 client + 3 door (+ 1 door, 9 live, ignored)
-# Without the validator package named below, 3 counter and 4 sealed tests skip and count as passed: add -- --nocapture to see "skipped:"
-# REQUIRE_REAL_DLP=1 makes a missing delegation program (or eSPL or permission program) a failure, not a skip
+cargo test -p rollup-kit
+cargo test -p rollup-kit-test
+cargo test -p counter --features runtime-tests
+cargo test -p sealed --features runtime-tests
+cargo test -p feed-kit
 
-pnpm install        # also builds dist/ (prepare)
-pnpm test           # 67, on @solana/kit 8.6.0 and again on 5.5.1
-pnpm typecheck      # against both
+pnpm install
+pnpm test
+pnpm typecheck
 bash scripts/secret-scan.sh
 ```
+
+What each test command runs:
+
+* `cargo test -p rollup-kit`: 9 unit tests and 17 encoding tests (11 unit tests with `--features per`).
+* `cargo test -p rollup-kit-test`: 12 tests, the harness on itself.
+* `cargo test -p counter --features runtime-tests`: 29 local-mode tests, 17 rollup-mode tests and 1 fixtures test. It needs `counter.so`.
+* `cargo test -p sealed --features runtime-tests`: 20 tests, plus 5 against the deployed eSPL program. It needs `sealed.so`.
+* `cargo test -p feed-kit`: 43 unit, 22 client and 3 door tests; 1 more door test and 9 live tests are ignored.
+* `pnpm test`: 67 tests, on `@solana/kit` 8.6.0 and again on 5.5.1.
+* `pnpm typecheck`: against both versions.
+
+Without the validator package named below, 3 counter tests and 4 sealed tests skip and count as passed: add `-- --nocapture` to see `skipped:`. `REQUIRE_REAL_DLP=1` makes a missing delegation program (or eSPL or permission program) a failure, not a skip.
 
 `cargo build-sbf` writes a program keypair next to each `.so` in `target/deploy`. That directory is gitignored and nothing reads those files: the examples take their id from `build.rs`.
 
@@ -406,9 +415,11 @@ toolchain/runtime.env     .github/workflows/ci.yml  .env.example
 
 ### Spike 1: the counter on a real rollup (passes locally)
 
+`AUTHORITY` is the upgrade authority, which `Init` requires.
+
 ```sh
 ID=$(solana-keygen pubkey <a throwaway keypair>)
-AUTHORITY=<another throwaway keypair file>   # the upgrade authority, which Init requires
+AUTHORITY=<another throwaway keypair file>
 COUNTER_PROGRAM_ID=$ID cargo build-sbf --manifest-path examples/counter/Cargo.toml --features bpf-entrypoint --sbf-out-dir <dir>
 scripts/local-rollup.sh "$ID=<dir>/counter.so@$AUTHORITY" -- \
   node scripts/spike-counter.mjs --program "$ID" --l1 localnet --er er-local --authority "$AUTHORITY" --send
