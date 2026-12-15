@@ -1,4 +1,26 @@
-# rollup-kit
+<p align="center">
+  <img src="docs/media/banner.jpg" alt="rollup-kit" width="600">
+</p>
+
+<h1 align="center">rollup-kit</h1>
+
+<p align="center">
+  Shared plumbing for Solana apps that keep their state in a MagicBlock rollup.<br>
+  <sub>CoinGecko Long Tail · the library behind Buffer, Depthmark, Chit and Broker</sub>
+</p>
+
+<p align="center">
+  <a href="#how-it-works-in-short"><b>How it works</b></a> &nbsp;·&nbsp;
+  <a href="docs/devnet/README.md"><b>Devnet docs</b></a> &nbsp;·&nbsp;
+  <a href="#setup"><b>Setup</b></a>
+</p>
+
+<p align="center">
+  Used by <a href="https://github.com/Ansh-699/longtail-buffer">Buffer</a> ·
+  <a href="https://github.com/Ansh-699/longtail-depthmark">Depthmark</a> ·
+  <a href="https://github.com/Ansh-699/longtail-chit">Chit</a> ·
+  <a href="https://github.com/Ansh-699/longtail-broker">Broker</a>
+</p>
 
 Shared plumbing for Solana programs that keep their state in a MagicBlock ephemeral rollup: a Pinocchio program, a Rust service that feeds it CoinGecko data, and a TypeScript client. It is extracted from Equinox v2, where the on-chain part runs on devnet today. Program state, opcodes, seeds, maths and UI stay in each product; this repository holds only what they would otherwise copy.
 
@@ -10,6 +32,30 @@ Shared plumbing for Solana programs that keep their state in a MagicBlock epheme
 | `rollup-kit-web` | `ts/` (package root) | TypeScript. Transactions, account decoding, session keys, signer adapters. |
 | `counter` | `examples/counter` | The smallest program that uses every part of the kit. Copy its shape. |
 | `sealed` | `examples/sealed` | Spike program for the private rollup through the `per` feature. |
+
+## How it works, in short
+
+1. **On chain.** `rollup-kit` is a `no_std` crate for Pinocchio programs: account layouts with checked loads, an instruction reader, hand-encoded MagicBlock calls, session keys and a reference value slot. The `per` feature adds the private rollup, crank, VRF and token calls.
+2. **Off chain.** `feed-kit` is the CoinGecko client with a call budget, the reporter loop, a status endpoint, and Solana signing and RPC without the SDK.
+3. **In the client.** `rollup-kit-web` builds transactions, decodes accounts, handles session keys and adapts wallet signers.
+4. **In tests.** `rollup-kit-test` is a LiteSVM harness that loads the built `.so`, with stand-ins for the programs LiteSVM does not have.
+5. **To start.** `examples/counter` is the smallest program that uses every part of the kit.
+
+```mermaid
+flowchart LR
+  CG["CoinGecko API"] -->|"prices within a call budget"| FK["feed-kit: reporter loop"]
+  subgraph APP["A product: Buffer, Depthmark, Chit or Broker"]
+    PROG["Pinocchio program on rollup-kit"]
+    WEB["Web or mobile client on rollup-kit-web"]
+  end
+  FK -->|"signed price posts"| ER["MagicBlock rollup"]
+  WEB -->|"wallet signs"| L1["Solana devnet"]
+  WEB -->|"session key signs"| ER
+  PROG --- L1
+  PROG --- ER
+  ER -->|"commit, undelegate"| L1
+  TEST["rollup-kit-test: LiteSVM"] -.->|"tests the built .so"| PROG
+```
 
 ## What is verified
 
